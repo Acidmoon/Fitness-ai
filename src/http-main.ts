@@ -13,6 +13,8 @@ import { RuleScoringPlugin } from './plugins/rule-scoring.ts';
 import { VideoAssessmentPlugin } from './plugins/video-assessment.ts';
 import { UploadsPlugin } from './plugins/uploads.ts';
 import { AppUpdatePlugin } from './plugins/app-update.ts';
+import { EmailVerificationPlugin } from './plugins/email-verification.ts';
+import { SmtpMailerPlugin, isSmtpConfigured } from './plugins/smtp-mailer.ts';
 import { WorkoutInputPlugin } from './plugins/workout-input.ts';
 import { createRuntime, mountPlugins } from './runtime.ts';
 import { userDatabasePlugins } from './user-app.ts';
@@ -40,6 +42,10 @@ export const businessPlugins = [
 const ctx = createRuntime();
 try {
   await mountPlugins(ctx, businessPlugins);
+  if (isSmtpConfigured()) {
+    await ctx.plugin(SmtpMailerPlugin).await();
+  }
+  await ctx.plugin(EmailVerificationPlugin).await();
   if (process.env.FITNESS_USERS_ENABLED === 'true') {
     // Database trio first: the auth plugin injects all three, and HTTP registers auth routes only when it is up.
     await mountPlugins(ctx, userDatabasePlugins);

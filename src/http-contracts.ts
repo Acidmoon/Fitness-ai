@@ -21,6 +21,7 @@ export interface RegisterBody {
   readonly identity: { readonly provider: string; readonly subject: string };
   readonly password: string;
   readonly profile: UserProfile;
+  readonly verificationCode?: string;
 }
 
 /** `POST /api/auth/login` 的请求体。 */
