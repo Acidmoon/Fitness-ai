@@ -18,7 +18,7 @@ import {
   type VideoListItem, type VideoListResponse,
 } from '../http-contracts.ts';
 import { SUPPORTED_EXERCISES } from '../vision-contracts.ts';
-import { compactPoseTrack } from '../skeleton-contracts.ts';
+import { compactPoseTrack, type FitnessSkeletonPreview } from '../skeleton-contracts.ts';
 
 /** The HTTP entry point owns the listener; nothing else in the runtime binds a port. */
 export interface HttpApiConfig {
@@ -578,6 +578,12 @@ export class HttpApiPlugin extends Service implements FitnessHttp {
       ...(sampleFps === undefined ? {} : { sampleFps }),
     });
     const { poses, motion, assessment } = result;
+    const basePoseTrack = compactPoseTrack(poses, motion);
+    const skeletonPreview = this.ctx.reflect.get('fitnessSkeletonPreview', true) as FitnessSkeletonPreview | undefined;
+    const overlayGifId = skeletonPreview
+      ? await skeletonPreview.prepareVideoOverlayGif(file.path, poses, motion).catch(() => undefined)
+      : undefined;
+    const poseTrack = overlayGifId ? Object.freeze({ ...basePoseTrack, overlayGifId }) : basePoseTrack;
     const response: AssessmentResponse = Object.freeze({
       schemaVersion: '1.0' as const,
       sessionId: assessment.sessionId,
@@ -617,7 +623,7 @@ export class HttpApiPlugin extends Service implements FitnessHttp {
       }),
       score: assessment.score,
       advice: assessment.advice,
-      poseTrack: compactPoseTrack(poses, motion),
+      poseTrack,
     });
     return jsonResponse(200, response);
   }

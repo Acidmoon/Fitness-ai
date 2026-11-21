@@ -21,6 +21,9 @@ export const POSE_TRACK_VALUES_PER_FRAME = POSE_TRACK_KEYPOINT_COUNT * 3;
 export const POSE_TRACK_MAX_SEGMENTS = 200;
 /** Leaves headroom below the 64 KiB UserDataProtection plaintext ceiling. */
 export const POSE_TRACK_MAX_BYTES = 56 * 1024;
+/** Hard output size cap for rendered video-overlay skeleton GIF89a (~1.72 MiB). */
+export const SKELETON_OVERLAY_GIF_MAX_BYTES = 1_800_000;
+const OVERLAY_UUID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 export interface PoseTrackSegment {
   readonly kind: 'rep' | 'hold';
@@ -57,6 +60,12 @@ export interface PoseTrack {
   readonly motionPolicy: PolicyReference;
   readonly segments: readonly PoseTrackSegment[];
   readonly frames: readonly PoseTrackFrame[];
+  /**
+   * Optional one-time UUID referencing a pending video-overlay GIF rendered during
+   * `POST /api/assessments` while the uploaded video was on disk. Stripped before
+   * persisting into `workout_pose_tracks`.
+   */
+  readonly overlayGifId?: string;
 }
 
 export interface PoseTrackReceipt {
@@ -79,7 +88,13 @@ export interface RenderedSkeletonGif {
 export interface FitnessSkeletonPreview {
   /** Downsample and quantize a pose sequence and motion analysis into a compact PoseTrack. */
   compact(poses: PoseSequence, motion: MotionAnalysis): PoseTrack;
-  /** Validate and store an encrypted PoseTrack for an owned workout record (idempotent upsert). */
+  /**
+   * Render a video-overlay skeleton GIF from the local video file and stash it in a
+   * bounded in-memory pending cache, returning a one-time `overlayGifId` UUID.
+   * Non-fatal: returns `undefined` if rendering fails or dependencies are unavailable.
+   */
+  prepareVideoOverlayGif(videoPath: string, poses: PoseSequence, motion: MotionAnalysis): Promise<string | undefined>;
+  /** Validate and store an encrypted PoseTrack (and optional pending overlay GIF) for an owned workout record. */
   save(principal: AuthPrincipal, workoutId: string, track: unknown): Promise<PoseTrackReceipt>;
   /** Load and decrypt the PoseTrack for an owned workout record. */
   get(principal: AuthPrincipal, workoutId: string): Promise<PoseTrack>;
@@ -145,6 +160,7 @@ export function parsePoseTrack(value: unknown): PoseTrack {
   exact(data, [
     'schemaVersion', 'coordinateSpace', 'exercise', 'width', 'height', 'fps',
     'coordScale', 'confScale', 'modelId', 'modelSha256', 'motionPolicy', 'segments', 'frames',
+    'overlayGifId',
   ], 'poseTrack');
   if (data.schemaVersion !== POSE_TRACK_SCHEMA_VERSION) invalid('schemaVersion 仅支持 1.0');
   if (data.coordinateSpace !== 'normalized') invalid('coordinateSpace 仅支持 normalized');
@@ -201,6 +217,14 @@ export function parsePoseTrack(value: unknown): PoseTrack {
     return Object.freeze({ timestampMs, keypoints: Object.freeze(keypoints) });
   });
 
+  let overlayGifId: string | undefined;
+  if (data.overlayGifId !== undefined) {
+    if (typeof data.overlayGifId !== 'string' || !OVERLAY_UUID.test(data.overlayGifId)) {
+      invalid('overlayGifId 必须是 UUID');
+    }
+    overlayGifId = data.overlayGifId.toLowerCase();
+  }
+
   const track: PoseTrack = Object.freeze({
     schemaVersion: POSE_TRACK_SCHEMA_VERSION,
     coordinateSpace: 'normalized' as const,
@@ -215,6 +239,7 @@ export function parsePoseTrack(value: unknown): PoseTrack {
     motionPolicy,
     segments: Object.freeze(segments),
     frames: Object.freeze(frames),
+    ...(overlayGifId === undefined ? {} : { overlayGifId }),
   });
 
   const byteLength = Buffer.byteLength(JSON.stringify(track), 'utf8');
@@ -222,6 +247,13 @@ export function parsePoseTrack(value: unknown): PoseTrack {
     throw new FitnessError('POSE_TRACK_TOO_LARGE', `骨架轨迹超过 ${POSE_TRACK_MAX_BYTES} 字节上限`);
   }
   return track;
+}
+
+/** Returns a canonical PoseTrack without the transient `overlayGifId` field. */
+export function stripOverlayGifId(track: PoseTrack): PoseTrack {
+  if (track.overlayGifId === undefined) return track;
+  const { overlayGifId: _removed, ...rest } = track;
+  return Object.freeze(rest);
 }
 
 /**
