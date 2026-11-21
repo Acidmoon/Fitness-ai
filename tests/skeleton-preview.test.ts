@@ -258,11 +258,25 @@ interface FakeTrackRow {
   updatedAt: Date;
 }
 
+interface FakeOverlayGifRow {
+  tenantId: string;
+  workoutId: string;
+  userId: string;
+  gifCiphertext: string;
+  gifBytes: number;
+  width: number;
+  height: number;
+  frameCount: number;
+  etag: string;
+  updatedAt: Date;
+}
+
 class FakePoseTrackDb extends Service implements FitnessDatabase {
   static provide = 'fitnessDatabase';
   readonly tenants = new Set<string>();
   readonly workouts = new Map<string, { tenantId: string; id: string; userId: string }>();
   readonly tracks = new Map<string, FakeTrackRow>();
+  readonly overlayGifs = new Map<string, FakeOverlayGifRow>();
 
   constructor(ctx: Context) {
     super(ctx, 'fitnessDatabase');
@@ -282,6 +296,7 @@ class FakePoseTrackDb extends Service implements FitnessDatabase {
     const key = `${tenantId.toLowerCase()}:${workoutId.toLowerCase()}`;
     this.workouts.delete(key);
     this.tracks.delete(key); // simulate ON DELETE CASCADE
+    this.overlayGifs.delete(key); // simulate ON DELETE CASCADE
   }
 
   async health() {
@@ -321,6 +336,42 @@ class FakePoseTrackDb extends Service implements FitnessDatabase {
           const updatedAt = new Date();
           this.tracks.set(key, { tenantId, workoutId, userId, contentSha256, sealedTrack, updatedAt });
           return { rows: [{ updated_at: updatedAt }] as unknown as Row[], rowCount: 1 };
+        }
+        if (sql.startsWith('INSERT INTO fitness_users.workout_skeleton_gifs')) {
+          const tenantId = String(params[0]).toLowerCase();
+          const workoutId = String(params[1]).toLowerCase();
+          const userId = String(params[2]).toLowerCase();
+          const gifCiphertext = String(params[3]);
+          const gifBytes = Number(params[4]);
+          const width = Number(params[5]);
+          const height = Number(params[6]);
+          const frameCount = Number(params[7]);
+          const etag = String(params[8]);
+          if (scopedTenant !== tenantId) return { rows: [], rowCount: 0 };
+          const key = `${tenantId}:${workoutId}`;
+          const existing = this.overlayGifs.get(key);
+          if (existing && existing.userId !== userId) return { rows: [], rowCount: 0 };
+          this.overlayGifs.set(key, {
+            tenantId, workoutId, userId, gifCiphertext, gifBytes, width, height, frameCount, etag, updatedAt: new Date(),
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes('FROM fitness_users.workout_skeleton_gifs')) {
+          const [tenantId, userId, workoutId] = params.map(v => String(v).toLowerCase()) as [string, string, string];
+          if (scopedTenant !== tenantId) return { rows: [], rowCount: 0 };
+          const row = this.overlayGifs.get(`${tenantId}:${workoutId}`);
+          if (!row || row.userId !== userId) return { rows: [], rowCount: 0 };
+          return {
+            rows: [{
+              gif_ciphertext: row.gifCiphertext,
+              gif_bytes: row.gifBytes,
+              width: row.width,
+              height: row.height,
+              frame_count: row.frameCount,
+              etag: row.etag,
+            }] as unknown as Row[],
+            rowCount: 1,
+          };
         }
         if (sql.includes('FROM fitness_users.workout_pose_tracks')) {
           const [tenantId, userId, workoutId] = params.map(v => String(v).toLowerCase()) as [string, string, string];
@@ -472,6 +523,11 @@ test('parsePoseTrack rejects malformed, out-of-range, non-monotonic, and oversiz
   reject({
     segments: [{ kind: 'hold', startMs: 0, bottomMs: 500, endMs: 1000 }],
   });
+  reject({ overlayGifId: 'not-a-uuid' });
+
+  const overlayId = randomUUID().toUpperCase();
+  const withOverlay = parsePoseTrack({ ...valid, overlayGifId: overlayId });
+  assert.equal(withOverlay.overlayGifId, overlayId.toLowerCase());
 });
 
 test('pure-TS GIF89a encoder produces standards-compliant animated GIFs that decode frame-by-frame', () => {
@@ -538,7 +594,10 @@ test('SkeletonPreviewPlugin encrypts tracks with AAD binding, enforces RLS/owner
     await ctx.plugin(FakePoseTrackDb).await();
     await ctx.plugin(UserDataProtectionPlugin, makeCryptoConfig()).await();
     await ctx.plugin(FakeAuthPlugin).await();
-    const skeletonFork = ctx.plugin(SkeletonPreviewPlugin, { maxCacheBytes: 512 * 1024 });
+    const skeletonFork = ctx.plugin(SkeletonPreviewPlugin, {
+      maxCacheBytes: 512 * 1024,
+      renderOverlay: async () => undefined, // exercise pure-TS stick-figure fallback path here
+    });
     await skeletonFork.await();
 
     let address: { host: string; port: number } | undefined;
@@ -723,11 +782,198 @@ test('SkeletonPreviewPlugin encrypts tracks with AAD binding, enforces RLS/owner
   }
 });
 
-test('migration 005 is registered with checksum, FORCE RLS, ON DELETE CASCADE, and wired in userDatabasePlugins', async () => {
+test('video-overlay GIF pending cache, chunked encryption, consumption, 304, AAD protection, and fallback work end-to-end', async () => {
+  const videoDir = await mkdtemp(join(tmpdir(), 'fitness-overlay-http-'));
+  const ctx = createRuntime();
+  try {
+    await writeFile(join(videoDir, 'squat.mp4'), 'abc');
+    const tenantA = randomUUID();
+    const userA = randomUUID();
+    const userB = randomUUID();
+    const workoutWithOverlay = randomUUID();
+    const workoutFallback = randomUUID();
+    const workoutReusedId = randomUUID();
+
+    const principalA: AuthPrincipal = { schemaVersion: '1.0', tenantId: tenantA, userId: userA, sessionId: randomUUID() };
+    const principalB: AuthPrincipal = { schemaVersion: '1.0', tenantId: tenantA, userId: userB, sessionId: randomUUID() };
+
+    // Build a real multi-chunk (> 48 KB) valid GIF89a payload so chunked encryption is exercised thoroughly.
+    const baseGif = encodeSkeletonGif(compactPoseTrack(makePoses(), analyzeFixture(makePoses(), 'squat'))).bytes;
+    const paddedOverlayBytes = new Uint8Array(110_000);
+    paddedOverlayBytes.set(baseGif.subarray(0, baseGif.length - 1), 0);
+    // Insert a GIF89a comment extension before trailer to keep it valid GIF89a while > 2 chunks (110 KB)
+    const commentStart = baseGif.length - 1;
+    paddedOverlayBytes[commentStart] = 0x21;
+    paddedOverlayBytes[commentStart + 1] = 0xfe;
+    let cursor = commentStart + 2;
+    while (cursor + 256 < paddedOverlayBytes.length - 2) {
+      paddedOverlayBytes[cursor++] = 255;
+      paddedOverlayBytes.fill(0x41, cursor, cursor + 255);
+      cursor += 255;
+    }
+    paddedOverlayBytes[cursor++] = 0x00; // comment block terminator
+    paddedOverlayBytes[cursor++] = 0x3b; // GIF trailer
+    const overlayGifBytes = paddedOverlayBytes.subarray(0, cursor);
+    assert.ok(overlayGifBytes.byteLength > 100_000, 'Expected multi-chunk GIF > 100 KB');
+
+    let renderShouldFail = false;
+    await ctx.plugin(FixturePosePlugin, { poses: makePoses() }).await();
+    await mountPlugins(ctx, [
+      VideoAssessmentPlugin, AssessmentPlugin, LocalFilePlugin, JointMotionPlugin, JsonArtifactsPlugin,
+      WorkoutInputPlugin, RuleScoringPlugin, RuleAdvicePlugin, ExerciseLibraryPlugin,
+    ]);
+    await ctx.plugin(FakePoseTrackDb).await();
+    await ctx.plugin(UserDataProtectionPlugin, makeCryptoConfig()).await();
+    await ctx.plugin(FakeAuthPlugin).await();
+    await ctx.plugin(SkeletonPreviewPlugin, {
+      maxCacheBytes: 2 * 1024 * 1024,
+      maxPendingOverlayBytes: 4 * 1024 * 1024,
+      renderOverlay: async () => {
+        if (renderShouldFail) throw new Error('simulated python worker failure');
+        return {
+          bytes: overlayGifBytes,
+          width: 280,
+          height: 280,
+          frameCount: 13,
+          etag: '"ovl-1234567890abcdef-v1"',
+        };
+      },
+    }).await();
+
+    let address: { host: string; port: number } | undefined;
+    await ctx.plugin(HttpApiPlugin, {
+      port: 0,
+      videoRoot: videoDir,
+      onListening: value => { address = value; },
+    }).await();
+    assert.ok(address);
+    const base = `http://127.0.0.1:${address.port}`;
+
+    const db = ctx.fitnessDatabase as unknown as FakePoseTrackDb;
+    const auth = ctx.fitnessAuth as unknown as FakeAuthPlugin;
+    db.seedTenant(tenantA);
+    db.seedWorkout(tenantA, userA, workoutWithOverlay);
+    db.seedWorkout(tenantA, userA, workoutFallback);
+    db.seedWorkout(tenantA, userA, workoutReusedId);
+    auth.registerToken('token-a', principalA);
+    auth.registerToken('token-b', principalB);
+
+    // 1. POST /api/assessments attaches overlayGifId on poseTrack
+    const assessRes = await fetch(`${base}/api/assessments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: 'squat.mp4', exercise: 'squat', targetRepetitions: 1 }),
+    });
+    assert.equal(assessRes.status, 200);
+    const assessed = await assessRes.json() as { poseTrack: PoseTrack };
+    assert.ok(assessed.poseTrack.overlayGifId);
+    assert.match(assessed.poseTrack.overlayGifId!, /^[a-f0-9-]{36}$/);
+
+    // 2. PUT /api/workouts/{id}/pose-track consumes pending overlay GIF, encrypts in chunks, and strips overlayGifId from track
+    const putRes = await fetch(`${base}/api/workouts/${workoutWithOverlay}/pose-track`, {
+      method: 'PUT',
+      headers: { authorization: 'Bearer token-a', 'content-type': 'application/json' },
+      body: JSON.stringify(assessed.poseTrack),
+    });
+    assert.equal(putRes.status, 200);
+
+    const storedOverlay = db.overlayGifs.get(`${tenantA}:${workoutWithOverlay}`);
+    assert.ok(storedOverlay);
+    assert.equal(storedOverlay.gifBytes, overlayGifBytes.byteLength);
+    assert.equal(storedOverlay.gifCiphertext.split('\n').length, 3, '110 KB GIF should be split across 3 encrypted chunks');
+    assert.equal(storedOverlay.gifCiphertext.includes('GIF89a'), false, 'Ciphertext must never contain plaintext GIF header');
+
+    // Stored pose track omits transient overlayGifId
+    const trackRes = await fetch(`${base}/api/workouts/${workoutWithOverlay}/pose-track`, {
+      headers: { authorization: 'Bearer token-a' },
+    });
+    assert.equal(trackRes.status, 200);
+    const storedTrack = await trackRes.json() as PoseTrack;
+    assert.equal('overlayGifId' in storedTrack, false);
+
+    // 3. GET /api/workouts/{id}/skeleton.gif serves the exact decrypted video-overlay GIF + ETag + 304
+    const gifRes = await fetch(`${base}/api/workouts/${workoutWithOverlay}/skeleton.gif`, {
+      headers: { authorization: 'Bearer token-a' },
+    });
+    assert.equal(gifRes.status, 200);
+    assert.equal(gifRes.headers.get('content-type'), 'image/gif');
+    assert.equal(gifRes.headers.get('cache-control'), 'private, max-age=86400');
+    assert.equal(gifRes.headers.get('etag'), '"ovl-1234567890abcdef-v1"');
+    const fetchedBytes = new Uint8Array(await gifRes.arrayBuffer());
+    assert.deepEqual(fetchedBytes, overlayGifBytes);
+
+    const notModified = await fetch(`${base}/api/workouts/${workoutWithOverlay}/skeleton.gif`, {
+      headers: { authorization: 'Bearer token-a', 'if-none-match': '"ovl-1234567890abcdef-v1"' },
+    });
+    assert.equal(notModified.status, 304);
+    assert.equal((await notModified.arrayBuffer()).byteLength, 0);
+
+    // 4. Foreign user cannot access overlay GIF -> 404 POSE_TRACK_NOT_FOUND
+    const foreignGif = await fetch(`${base}/api/workouts/${workoutWithOverlay}/skeleton.gif`, {
+      headers: { authorization: 'Bearer token-b' },
+    });
+    assert.equal(foreignGif.status, 404);
+    assert.equal((await foreignGif.json() as { error: { code: string } }).error.code, 'POSE_TRACK_NOT_FOUND');
+
+    // 5. Reusing an already-consumed overlayGifId does NOT duplicate the GIF; gracefully falls back to stick-figure GIF
+    const reusePut = await fetch(`${base}/api/workouts/${workoutReusedId}/pose-track`, {
+      method: 'PUT',
+      headers: { authorization: 'Bearer token-a', 'content-type': 'application/json' },
+      body: JSON.stringify(assessed.poseTrack),
+    });
+    assert.equal(reusePut.status, 200);
+    assert.equal(db.overlayGifs.has(`${tenantA}:${workoutReusedId}`), false);
+    const reuseGif = await fetch(`${base}/api/workouts/${workoutReusedId}/skeleton.gif`, {
+      headers: { authorization: 'Bearer token-a' },
+    });
+    assert.equal(reuseGif.status, 200);
+    assert.match(reuseGif.headers.get('etag') ?? '', /^"skel-/);
+
+    // 6. When Python overlay renderer fails, POST /api/assessments still succeeds non-fatally and falls back to stick-figure GIF
+    renderShouldFail = true;
+    const fallbackAssess = await fetch(`${base}/api/assessments`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: 'squat.mp4', exercise: 'squat', targetRepetitions: 1 }),
+    });
+    assert.equal(fallbackAssess.status, 200);
+    const fallbackBody = await fallbackAssess.json() as { poseTrack: PoseTrack };
+    assert.equal(fallbackBody.poseTrack.overlayGifId, undefined);
+    const fbPut = await fetch(`${base}/api/workouts/${workoutFallback}/pose-track`, {
+      method: 'PUT',
+      headers: { authorization: 'Bearer token-a', 'content-type': 'application/json' },
+      body: JSON.stringify(fallbackBody.poseTrack),
+    });
+    assert.equal(fbPut.status, 200);
+    const fbGif = await fetch(`${base}/api/workouts/${workoutFallback}/skeleton.gif`, {
+      headers: { authorization: 'Bearer token-a' },
+    });
+    assert.equal(fbGif.status, 200);
+    assert.match(fbGif.headers.get('etag') ?? '', /^"skel-/);
+
+    // 7. AAD tampering: swapping chunks or moving gifCiphertext to another workoutId fails decryption
+    const chunks = storedOverlay.gifCiphertext.split('\n');
+    db.overlayGifs.set(`${tenantA}:${workoutFallback}`, {
+      ...storedOverlay,
+      workoutId: workoutFallback,
+      gifCiphertext: [chunks[1], chunks[0], chunks[2]].join('\n'),
+    });
+    const tampered = await fetch(`${base}/api/workouts/${workoutFallback}/skeleton.gif`, {
+      headers: { authorization: 'Bearer token-a' },
+    });
+    assert.equal(tampered.status, 500);
+    assert.equal((await tampered.json() as { error: { code: string } }).error.code, 'DATA_PROTECTION_FAILED');
+  } finally {
+    await ctx.fiber.dispose();
+    await rm(videoDir, { recursive: true, force: true });
+  }
+});
+
+test('migrations 005 and 006 are registered with checksums, FORCE RLS, ON DELETE CASCADE, and wired in userDatabasePlugins', async () => {
   const migrations = await userMigrations();
   assert.deepEqual(
     migrations.map(m => [m.version, m.name]),
-    [[1, 'users'], [2, 'auth'], [3, 'workout-history'], [4, 'wearable'], [5, 'pose-tracks']],
+    [[1, 'users'], [2, 'auth'], [3, 'workout-history'], [4, 'wearable'], [5, 'pose-tracks'], [6, 'skeleton-gifs']],
   );
   const m5 = migrations[4]!;
   assert.match(m5.checksum, /^[a-f0-9]{64}$/);
@@ -735,6 +981,13 @@ test('migration 005 is registered with checksum, FORCE RLS, ON DELETE CASCADE, a
   assert.match(m5.sql, /REFERENCES fitness_users\.workout_records\(tenant_id, id\) ON DELETE CASCADE/);
   assert.match(m5.sql, /ENABLE ROW LEVEL SECURITY/);
   assert.match(m5.sql, /FORCE ROW LEVEL SECURITY/);
+
+  const m6 = migrations[5]!;
+  assert.match(m6.checksum, /^[a-f0-9]{64}$/);
+  assert.match(m6.sql, /CREATE TABLE fitness_users\.workout_skeleton_gifs/);
+  assert.match(m6.sql, /REFERENCES fitness_users\.workout_records\(tenant_id, id\) ON DELETE CASCADE/);
+  assert.match(m6.sql, /ENABLE ROW LEVEL SECURITY/);
+  assert.match(m6.sql, /FORCE ROW LEVEL SECURITY/);
 
   const providers = (userDatabasePlugins as unknown as readonly { provide?: string }[]).map(p => p.provide);
   assert.ok(providers.includes('fitnessSkeletonPreview'), 'userDatabasePlugins must include fitnessSkeletonPreview');

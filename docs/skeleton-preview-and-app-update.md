@@ -13,18 +13,18 @@
 
 ### 存储原则
 
-- **不落盘原视频，也不持久化渲染后的 GIF 文件。**
-- 每条训练记录仅在 PostgreSQL 中保存一份紧凑、量化、降采样后的加密 `PoseTrack`（表 `fitness_users.workout_pose_tracks`，迁移 `005-pose-tracks.sql`）。
-- 访问 `GET /api/workouts/{id}/skeleton.gif` 时，由纯 TypeScript GIF89a 编码器（`src/skeleton-gif.ts`，零新增 npm 依赖）按需渲染动画，并通过插件自持的有界内存 LRU 缓存（默认 `8 MiB`，可通过 `FITNESS_SKELETON_CACHE_BYTES` 调整或置 `0` 禁用，插件卸载时自动清空）避免重复编码。
+- **不落盘原视频。**支持两种互补的骨架预览路径，共享同一对外 HTTP 契约：
+  1. **原视频叠加骨架 GIF89a**（首选）：在 `POST /api/assessments` 分析期间（原视频尚在暂存区时）通过 `python/render_skeleton_gif.py`（复用 `FITNESS_PYTHON` + `cv2` + `PIL.Image`）将最多 48 帧抽样画面缩放到最长边 280px、叠加带深色描边的抗锯齿骨架与底部相位进度条，输出自适配 96 色循环 GIF89a（硬上限 `1,800,000` 字节，超限自动降档分辨率/色数/帧数）。渲染结果先暂存在插件自持的有界待认领 LRU 内存缓存中（默认上限 `32 MiB`、TTL `30 分钟`、插件卸载即清空），通过 `poseTrack.overlayGifId`（一次性 UUID）回传客户端；客户端调用 `PUT /api/workouts/{id}/pose-track` 时被一次性认领，经 `fitnessUserDataProtection` 按 48 KB 分片加密（AAD 绑定 `['skeleton-gif', tenantId, userId, workoutId, chunkIndex, totalChunks]`）写入 `fitness_users.workout_skeleton_gifs`（迁移 `006-skeleton-gifs.sql`）。
+  2. **紧凑量化 `PoseTrack` + 纯 TS 骨架动图回退**：每条训练记录仍在 `fitness_users.workout_pose_tracks`（迁移 `005-pose-tracks.sql`）中保存一份加密 `PoseTrack`（剥离瞬态 `overlayGifId`）。当记录未关联原视频叠加 GIF（如历史旧记录或运行环境未安装 Python/Pillow）时，`GET /api/workouts/{id}/skeleton.gif` 无缝回退至纯 TypeScript GIF89a 编码器（`src/skeleton-gif.ts`，零新增 npm 依赖）按需渲染，并通过插件自持的有界内存 LRU 缓存（默认 `16 MiB`，可通过 `FITNESS_SKELETON_CACHE_BYTES` 调整或置 `0` 禁用，插件卸载时自动清空）避免重复解密/编码。
 
 ### 端到端链路
 
-1. `POST /api/assessments` 保持全部既有字段不变，并附带紧凑 `poseTrack`（来自 `compactPoseTrack(poses, motion)`）。
-2. 客户端调用 `POST /api/workouts` 保存训练记录获得 `workoutId` 后，再调用受认证的 `PUT /api/workouts/{id}/pose-track` 上传 `poseTrack`（幂等 upsert；上传失败不影响训练记录本身）。
+1. `POST /api/assessments` 保持全部既有字段不变，附带紧凑 `poseTrack`；当原视频叠加 GIF 渲染成功时附带可选 `poseTrack.overlayGifId`（渲染失败非致命，省略该字段并无缝回退）。
+2. 客户端调用 `POST /api/workouts` 保存训练记录获得 `workoutId` 后，再调用受认证的 `PUT /api/workouts/{id}/pose-track` 上传 `poseTrack`（幂等 upsert；上传失败不影响训练记录本身；携带有效 `overlayGifId` 时同步消费并加密落库 `workout_skeleton_gifs`）。
 3. 客户端在训练记录详情页请求 `GET /api/workouts/{id}/skeleton.gif`（携带 `Authorization: Bearer <token>`）：
-   - 存在轨迹：返回 `200 image/gif`，带 `Cache-Control: private, max-age=86400` 与 `ETag`，支持条件请求 `If-None-Match` 返回 `304 Not Modified`。
+   - 优先返回 `workout_skeleton_gifs` 中解密的原视频叠加 GIF（`ETag: "ovl-<16hex>-v1"`）；否则无缝回退至 `workout_pose_tracks` 按需渲染的纯骨架 GIF（`ETag: "skel-<16hex>-v1"`）。两者均返回 `200 image/gif`、`Cache-Control: private, max-age=86400`，支持 `If-None-Match` 返回 `304 Not Modified`。
    - 历史旧记录（无轨迹）或非本人记录：统一返回 `404 POSE_TRACK_NOT_FOUND`，不泄露记录是否存在。
-   - 另提供受认证的 `GET /api/workouts/{id}/pose-track` 返回解密后的 `PoseTrack` JSON（供低版本客户端或调试使用）。
+   - 另提供受认证的 `GET /api/workouts/{id}/pose-track` 返回解密后的 `PoseTrack` JSON（不含瞬态 `overlayGifId`）。
 
 ### `PoseTrack` 契约（`schemaVersion: '1.0'`）
 
@@ -49,11 +49,11 @@
 
 ### 安全、加密与租户隔离
 
-- 迁移 `005-pose-tracks.sql` 创建 `fitness_users.workout_pose_tracks`：
-  - 主键 `(tenant_id, workout_id)`，复合外键 `(tenant_id, workout_id) REFERENCES fitness_users.workout_records(tenant_id, id) ON DELETE CASCADE`（删除训练记录自动级联清理轨迹）。
-  - 启用 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`，并在 `src/user-migrations.ts` 的 `assertUserDatabase` 中将强制 RLS 检查表数从 11 张更新为 12 张。
-- 载荷经 `fitnessUserDataProtection.seal(['pose-track', tenantId, userId, workoutId], canonicalJson)` 加密，AAD 绑定租户、用户与训练记录 ID；跨记录篡改或置换密文必然解密失败。
-- 日志与错误响应绝不输出明文关键点或原始轨迹。
+- 迁移 `005-pose-tracks.sql` 创建 `fitness_users.workout_pose_tracks`，迁移 `006-skeleton-gifs.sql` 创建 `fitness_users.workout_skeleton_gifs`：
+  - 两表均以 `(tenant_id, workout_id)` 为主键，并带复合外键 `(tenant_id, workout_id) REFERENCES fitness_users.workout_records(tenant_id, id) ON DELETE CASCADE`（删除训练记录自动级联清理轨迹与动图）。
+  - 均启用 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`，并在 `src/user-migrations.ts` 的 `assertUserDatabase` 中将强制 RLS 检查表数更新为 13 张。
+- 载荷均经 `fitnessUserDataProtection` 加密（`PoseTrack` AAD 为 `['pose-track', tenantId, userId, workoutId]`；原视频叠加 GIF 按 48 KB 分片加密，每片 AAD 为 `['skeleton-gif', tenantId, userId, workoutId, chunkIndex, totalChunks]`）；跨记录置换或交换分片必然解密失败。
+- 日志与错误响应绝不输出明文关键点、原始轨迹或动图载荷。
 
 ---
 

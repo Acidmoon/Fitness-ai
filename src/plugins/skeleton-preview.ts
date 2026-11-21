@@ -1,4 +1,6 @@
-import { createHash } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { Service, type Context } from 'cordis';
 import { FitnessError } from '../contracts.ts';
 import type { AuthPrincipal, FitnessAuth } from '../auth-contracts.ts';
@@ -9,6 +11,8 @@ import {
   compactPoseTrack,
   parsePoseTrack,
   POSE_TRACK_MAX_BYTES,
+  SKELETON_OVERLAY_GIF_MAX_BYTES,
+  stripOverlayGifId,
   type FitnessSkeletonPreview,
   type PoseTrack,
   type PoseTrackReceipt,
@@ -19,31 +23,77 @@ import { encodeSkeletonGif, skeletonEtagForHash } from '../skeleton-gif.ts';
 /**
  * Skeleton preview plugin (`fitnessSkeletonPreview`).
  *
- * Persists only compact, encrypted {@link PoseTrack} payloads in PostgreSQL
- * (`fitness_users.workout_pose_tracks`, scoped by tenant RLS and workout
- * ownership) and renders animated GIF89a previews on demand with a bounded
- * plugin-owned in-memory LRU cache. Raw videos and GIF files are never written
- * to persistent storage, and plaintext keypoints are never logged.
+ * Supports two complementary preview paths under one unified contract:
+ * 1. Video-overlay skeleton GIF89a rendered while the uploaded video is on disk
+ *    via `python/render_skeleton_gif.py` (≤ 1.8 MB, stashed in a bounded pending
+ *    in-memory LRU cache, consumed on `PUT /api/workouts/{id}/pose-track`, and
+ *    stored encrypted via `fitnessUserDataProtection` in `workout_skeleton_gifs`).
+ * 2. Compact encrypted `PoseTrack` stored in `workout_pose_tracks` with pure-TS
+ *    on-demand stick-figure GIF89a rendering as a seamless fallback for older
+ *    records or when Python/Pillow rendering is unavailable.
+ *
+ * Raw videos are never persisted, and plaintext keypoints/GIF bytes are never logged.
  */
+
+export type OverlayGifRenderer = (
+  videoPath: string,
+  poses: PoseSequence,
+  motion: MotionAnalysis,
+) => Promise<RenderedSkeletonGif | undefined>;
 
 export interface SkeletonPreviewConfig {
   /** Maximum total byte budget for the in-memory rendered GIF LRU cache (0 disables caching). */
   readonly maxCacheBytes?: number;
+  /** Maximum total byte budget for pending unattached video-overlay GIFs (default 32 MiB). */
+  readonly maxPendingOverlayBytes?: number;
+  /** TTL in milliseconds for pending unattached video-overlay GIFs (default 30 min). */
+  readonly pendingOverlayTtlMs?: number;
+  /** Subprocess timeout in milliseconds for `python/render_skeleton_gif.py` (default 25s). */
+  readonly overlayTimeoutMs?: number;
+  /** Python executable override (defaults to `FITNESS_PYTHON`). */
+  readonly python?: string;
+  readonly pythonArgs?: readonly string[];
+  /** Worker script path override (defaults to `python/render_skeleton_gif.py`). */
+  readonly overlayWorkerPath?: string;
+  /** Optional renderer hook (for tests or alternative video-overlay backends). */
+  readonly renderOverlay?: OverlayGifRenderer;
 }
 
 const UUID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const DEFAULT_MAX_CACHE_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_CACHE_BYTES = 16 * 1024 * 1024;
+const DEFAULT_MAX_PENDING_OVERLAY_BYTES = 32 * 1024 * 1024;
+const DEFAULT_PENDING_OVERLAY_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_OVERLAY_TIMEOUT_MS = 25_000;
 const MAX_RAW_BODY_BYTES = 128 * 1024;
+const MAX_WORKER_STDOUT_BYTES = 4 * 1024 * 1024;
+/** 48,000 raw bytes encode to 64,000 base64url chars, safely under UserDataProtection's 64 KiB plaintext cap. */
+const GIF_CHUNK_RAW_BYTES = 48_000;
+const MAX_GIF_CHUNKS = Math.ceil(SKELETON_OVERLAY_GIF_MAX_BYTES / GIF_CHUNK_RAW_BYTES) + 2;
 const CACHE_CONTROL_PRIVATE = 'private, max-age=86400';
+const OVERLAY_RENDER_VERSION = 'v1';
 
 interface Owner {
   readonly tenantId: string;
   readonly userId: string;
 }
 
+interface PendingOverlayEntry {
+  readonly gif: RenderedSkeletonGif;
+  readonly expiresAt: number;
+}
+
 type TrackRow = DatabaseRow & {
   content_sha256: string;
   sealed_track: string;
+};
+
+type OverlayGifRow = DatabaseRow & {
+  gif_ciphertext: string;
+  gif_bytes: number;
+  width: number;
+  height: number;
+  frame_count: number;
+  etag: string;
 };
 
 type UpsertRow = DatabaseRow & {
@@ -113,24 +163,63 @@ function matchesIfNoneMatch(header: string | undefined, etag: string): boolean {
   return false;
 }
 
+function hasGifHeader(bytes: Uint8Array): boolean {
+  return bytes.byteLength >= 14
+    && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46
+    && bytes[3] === 0x38 && (bytes[4] === 0x39 || bytes[4] === 0x37) && bytes[5] === 0x61;
+}
+
+function overlayEtagForBytes(bytes: Uint8Array): string {
+  const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+  return `"ovl-${digest}-${OVERLAY_RENDER_VERSION}"`;
+}
+
 export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPreview {
   static provide = 'fitnessSkeletonPreview';
   static inject = ['fitnessDatabase', 'fitnessUserDataProtection'];
 
   private readonly maxCacheBytes: number;
+  private readonly maxPendingOverlayBytes: number;
+  private readonly pendingOverlayTtlMs: number;
+  private readonly overlayTimeoutMs: number;
+  private readonly python: string;
+  private readonly pythonArgs: readonly string[];
+  private readonly overlayWorkerPath: string;
+  private readonly customRenderer: OverlayGifRenderer | undefined;
+
   private readonly gifCache = new Map<string, RenderedSkeletonGif>();
   private cacheBytes = 0;
+
+  private readonly pendingOverlays = new Map<string, PendingOverlayEntry>();
+  private pendingOverlayBytes = 0;
+
   private closed = false;
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly children = new Set<ChildProcess>();
 
   constructor(ctx: Context, config: SkeletonPreviewConfig = {}) {
     super(ctx, 'fitnessSkeletonPreview');
     this.maxCacheBytes = resolveCacheLimit(config.maxCacheBytes);
+    this.maxPendingOverlayBytes = config.maxPendingOverlayBytes ?? DEFAULT_MAX_PENDING_OVERLAY_BYTES;
+    this.pendingOverlayTtlMs = config.pendingOverlayTtlMs ?? DEFAULT_PENDING_OVERLAY_TTL_MS;
+    this.overlayTimeoutMs = config.overlayTimeoutMs ?? DEFAULT_OVERLAY_TIMEOUT_MS;
+    this.python = config.python ?? process.env.FITNESS_PYTHON ?? (process.platform === 'win32' ? 'python' : 'python3');
+    this.pythonArgs = config.pythonArgs ?? ['-X', 'utf8'];
+    this.overlayWorkerPath = config.overlayWorkerPath
+      ?? fileURLToPath(new URL('../../python/render_skeleton_gif.py', import.meta.url));
+    this.customRenderer = config.renderOverlay;
+
     ctx.effect(() => async () => {
       this.closed = true;
       this.clearCache();
+      this.clearPendingOverlays();
+      for (const child of this.children) {
+        try { child.kill(); } catch { /* ignore */ }
+      }
+      this.children.clear();
       await Promise.allSettled([...this.pending]);
     });
+
     // Register HTTP routes only when both the HTTP entry point and auth service are mounted.
     ctx.inject(['fitnessHttp', 'fitnessAuth'], sub => {
       const auth = sub.fitnessAuth;
@@ -157,7 +246,207 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
   }
 
   encodeGif(track: PoseTrack): RenderedSkeletonGif {
-    return encodeSkeletonGif(parsePoseTrack(track));
+    return encodeSkeletonGif(stripOverlayGifId(parsePoseTrack(track)));
+  }
+
+  async prepareVideoOverlayGif(
+    videoPath: string,
+    poses: PoseSequence,
+    motion: MotionAnalysis,
+  ): Promise<string | undefined> {
+    if (this.closed || this.maxPendingOverlayBytes <= 0) return undefined;
+    try {
+      const rendered = this.customRenderer
+        ? await this.customRenderer(videoPath, poses, motion)
+        : await this.runOverlayWorker(videoPath, poses, motion);
+      if (this.closed || !rendered) return undefined;
+      if (!hasGifHeader(rendered.bytes) || rendered.bytes.byteLength > SKELETON_OVERLAY_GIF_MAX_BYTES) {
+        return undefined;
+      }
+      if (rendered.bytes.byteLength > this.maxPendingOverlayBytes) return undefined;
+      const overlayGifId = randomUUID().toLowerCase();
+      this.putPendingOverlay(overlayGifId, Object.freeze({
+        bytes: rendered.bytes,
+        width: rendered.width,
+        height: rendered.height,
+        frameCount: rendered.frameCount,
+        etag: rendered.etag || overlayEtagForBytes(rendered.bytes),
+      }));
+      return overlayGifId;
+    } catch {
+      // Non-fatal: callers seamlessly fall back to pure-TS stick-figure GIF rendering.
+      return undefined;
+    }
+  }
+
+  private runOverlayWorker(
+    videoPath: string,
+    poses: PoseSequence,
+    motion: MotionAnalysis,
+  ): Promise<RenderedSkeletonGif | undefined> {
+    const segments = [
+      ...motion.repetitions.map(r => ({
+        kind: 'rep',
+        startMs: Math.round(r.startMs),
+        bottomMs: Math.round(r.bottomMs),
+        endMs: Math.round(r.endMs),
+      })),
+      ...(motion.holds ?? []).map(h => ({
+        kind: 'hold',
+        startMs: Math.round(h.startMs),
+        endMs: Math.round(h.endMs),
+      })),
+    ];
+    const requestPayload = JSON.stringify({
+      videoPath,
+      rotationDegrees: poses.video.rotationDegrees,
+      videoWidth: poses.video.width,
+      videoHeight: poses.video.height,
+      frames: poses.frames.map(f => ({
+        frameIndex: f.frameIndex,
+        timestampMs: f.timestampMs,
+        keypoints: f.keypoints,
+      })),
+      segments,
+      exercise: motion.exercise,
+      maxEdge: 280,
+      maxFrames: 48,
+      maxBytes: SKELETON_OVERLAY_GIF_MAX_BYTES,
+    });
+
+    const child = spawn(this.python, [...this.pythonArgs, this.overlayWorkerPath], {
+      shell: false,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, PYTHONIOENCODING: 'utf-8' },
+    });
+    this.children.add(child);
+
+    const operation = new Promise<RenderedSkeletonGif | undefined>(resolve => {
+      let stdout = '';
+      let outBytes = 0;
+      let settled = false;
+      let aborted = false;
+
+      const finish = (result: RenderedSkeletonGif | undefined) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        this.children.delete(child);
+        resolve(result);
+      };
+
+      const timer = setTimeout(() => {
+        aborted = true;
+        try { child.kill(); } catch { /* ignore */ }
+        finish(undefined);
+      }, this.overlayTimeoutMs);
+
+      child.stdout!.setEncoding('utf8');
+      child.stderr!.setEncoding('utf8');
+      child.stdout!.on('data', (chunk: string) => {
+        outBytes += Buffer.byteLength(chunk, 'utf8');
+        if (outBytes > MAX_WORKER_STDOUT_BYTES) {
+          aborted = true;
+          try { child.kill(); } catch { /* ignore */ }
+          finish(undefined);
+          return;
+        }
+        stdout += chunk;
+      });
+      child.stderr!.on('data', () => { /* drain stderr without logging keypoints/paths */ });
+      child.stdin!.on('error', () => { /* ignore EPIPE if worker exits early */ });
+      child.once('error', () => finish(undefined));
+      child.once('close', code => {
+        if (this.closed || aborted || code !== 0) return finish(undefined);
+        try {
+          const parsed = JSON.parse(stdout) as {
+            width?: unknown;
+            height?: unknown;
+            frameCount?: unknown;
+            bytes?: unknown;
+            gifBase64?: unknown;
+          };
+          if (typeof parsed.width !== 'number' || !Number.isInteger(parsed.width)
+            || typeof parsed.height !== 'number' || !Number.isInteger(parsed.height)
+            || typeof parsed.frameCount !== 'number' || !Number.isInteger(parsed.frameCount)
+            || typeof parsed.gifBase64 !== 'string') {
+            return finish(undefined);
+          }
+          const raw = Buffer.from(parsed.gifBase64, 'base64');
+          const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
+          if (!hasGifHeader(bytes) || bytes.byteLength > SKELETON_OVERLAY_GIF_MAX_BYTES) {
+            return finish(undefined);
+          }
+          finish(Object.freeze({
+            bytes,
+            width: parsed.width,
+            height: parsed.height,
+            frameCount: parsed.frameCount,
+            etag: overlayEtagForBytes(bytes),
+          }));
+        } catch {
+          finish(undefined);
+        }
+      });
+
+      child.stdin!.end(requestPayload, 'utf8');
+    });
+
+    this.pending.add(operation);
+    return operation.finally(() => { this.pending.delete(operation); });
+  }
+
+  private prunePendingOverlays(now = Date.now()): void {
+    for (const [id, entry] of this.pendingOverlays.entries()) {
+      if (entry.expiresAt <= now) {
+        this.pendingOverlays.delete(id);
+        this.pendingOverlayBytes -= entry.gif.bytes.byteLength;
+      }
+    }
+  }
+
+  private putPendingOverlay(id: string, gif: RenderedSkeletonGif): void {
+    const now = Date.now();
+    this.prunePendingOverlays(now);
+    const existing = this.pendingOverlays.get(id);
+    if (existing) {
+      this.pendingOverlayBytes -= existing.gif.bytes.byteLength;
+      this.pendingOverlays.delete(id);
+    }
+    while (this.pendingOverlayBytes + gif.bytes.byteLength > this.maxPendingOverlayBytes && this.pendingOverlays.size > 0) {
+      const oldestKey = this.pendingOverlays.keys().next().value as string;
+      const oldest = this.pendingOverlays.get(oldestKey)!;
+      this.pendingOverlays.delete(oldestKey);
+      this.pendingOverlayBytes -= oldest.gif.bytes.byteLength;
+    }
+    this.pendingOverlays.set(id, { gif, expiresAt: now + this.pendingOverlayTtlMs });
+    this.pendingOverlayBytes += gif.bytes.byteLength;
+  }
+
+  private peekPendingOverlay(id: string): RenderedSkeletonGif | undefined {
+    const now = Date.now();
+    this.prunePendingOverlays(now);
+    const entry = this.pendingOverlays.get(id);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= now) {
+      this.pendingOverlays.delete(id);
+      this.pendingOverlayBytes -= entry.gif.bytes.byteLength;
+      return undefined;
+    }
+    return entry.gif;
+  }
+
+  private consumePendingOverlay(id: string): void {
+    const entry = this.pendingOverlays.get(id);
+    if (!entry) return;
+    this.pendingOverlays.delete(id);
+    this.pendingOverlayBytes -= entry.gif.bytes.byteLength;
+  }
+
+  private clearPendingOverlays(): void {
+    this.pendingOverlays.clear();
+    this.pendingOverlayBytes = 0;
   }
 
   private run<T>(tenantId: string, action: (session: DatabaseSession) => Promise<T>): Promise<T> {
@@ -176,6 +465,57 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
     return ['pose-track', owner.tenantId, owner.userId, workoutId];
   }
 
+  private overlayChunkAad(owner: Owner, workoutId: string, index: number, total: number): readonly string[] {
+    return ['skeleton-gif', owner.tenantId, owner.userId, workoutId, String(index), String(total)];
+  }
+
+  private sealOverlayGif(owner: Owner, workoutId: string, gifBytes: Uint8Array): string {
+    if (!hasGifHeader(gifBytes) || gifBytes.byteLength > SKELETON_OVERLAY_GIF_MAX_BYTES) {
+      throw new FitnessError('DATA_PROTECTION_FAILED', '骨架动图体积或格式无效');
+    }
+    const total = Math.ceil(gifBytes.byteLength / GIF_CHUNK_RAW_BYTES);
+    const sealedChunks: string[] = new Array(total);
+    for (let i = 0; i < total; i++) {
+      const start = i * GIF_CHUNK_RAW_BYTES;
+      const end = Math.min(gifBytes.byteLength, start + GIF_CHUNK_RAW_BYTES);
+      const chunkB64 = Buffer.from(gifBytes.subarray(start, end)).toString('base64url');
+      sealedChunks[i] = this.ctx.fitnessUserDataProtection.seal(
+        this.overlayChunkAad(owner, workoutId, i, total),
+        chunkB64,
+      );
+    }
+    return sealedChunks.join('\n');
+  }
+
+  private openOverlayGif(owner: Owner, workoutId: string, ciphertext: string, expectedBytes: number): Uint8Array {
+    if (typeof ciphertext !== 'string' || !ciphertext) {
+      throw new FitnessError('DATA_PROTECTION_FAILED', '骨架动图解密失败');
+    }
+    const sealedChunks = ciphertext.split('\n');
+    if (sealedChunks.length < 1 || sealedChunks.length > MAX_GIF_CHUNKS) {
+      throw new FitnessError('DATA_PROTECTION_FAILED', '骨架动图解密失败');
+    }
+    const decodedBuffers: Buffer[] = new Array(sealedChunks.length);
+    for (let i = 0; i < sealedChunks.length; i++) {
+      let chunkB64: string;
+      try {
+        chunkB64 = this.ctx.fitnessUserDataProtection.open(
+          this.overlayChunkAad(owner, workoutId, i, sealedChunks.length),
+          sealedChunks[i]!,
+        );
+      } catch {
+        throw new FitnessError('DATA_PROTECTION_FAILED', '骨架动图解密失败');
+      }
+      decodedBuffers[i] = Buffer.from(chunkB64, 'base64url');
+    }
+    const merged = Buffer.concat(decodedBuffers);
+    const bytes = new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength);
+    if (bytes.byteLength !== expectedBytes || !hasGifHeader(bytes)) {
+      throw new FitnessError('DATA_PROTECTION_FAILED', '骨架动图完整性校验失败');
+    }
+    return bytes;
+  }
+
   private openTrack(owner: Owner, workoutId: string, sealed: string): PoseTrack {
     let plaintext: string;
     try {
@@ -190,7 +530,7 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
       throw new FitnessError('DATA_PROTECTION_FAILED', '骨架轨迹解密失败');
     }
     try {
-      return parsePoseTrack(parsed);
+      return stripOverlayGifId(parsePoseTrack(parsed));
     } catch {
       throw new FitnessError('DATA_PROTECTION_FAILED', '骨架轨迹格式校验失败');
     }
@@ -200,14 +540,13 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
     return `${owner.tenantId}:${owner.userId}:${workoutId}:`;
   }
 
-  private cacheKey(owner: Owner, workoutId: string, contentSha256: string): string {
-    return `${this.cachePrefix(owner, workoutId)}${contentSha256}`;
+  private cacheKey(owner: Owner, workoutId: string, discriminator: string): string {
+    return `${this.cachePrefix(owner, workoutId)}${discriminator}`;
   }
 
   private getCached(key: string): RenderedSkeletonGif | undefined {
     const hit = this.gifCache.get(key);
     if (!hit) return undefined;
-    // Refresh LRU order.
     this.gifCache.delete(key);
     this.gifCache.set(key, hit);
     return hit;
@@ -248,7 +587,9 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
   async save(principal: AuthPrincipal, workoutId: string, value: unknown): Promise<PoseTrackReceipt> {
     const owner = ownerOf(principal);
     const id = parseUuid(workoutId, 'workoutId');
-    const track = parsePoseTrack(value);
+    const parsed = parsePoseTrack(value);
+    const overlayGifId = parsed.overlayGifId;
+    const track = stripOverlayGifId(parsed);
     const canonical = JSON.stringify(track);
     const bytes = Buffer.byteLength(canonical, 'utf8');
     if (bytes > POSE_TRACK_MAX_BYTES) {
@@ -258,6 +599,9 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
       .update(`${owner.tenantId}:${owner.userId}:${id}:${canonical}`)
       .digest('hex');
     const sealed = this.ctx.fitnessUserDataProtection.seal(this.aadContext(owner, id), canonical);
+
+    const pendingOverlay = overlayGifId ? this.peekPendingOverlay(overlayGifId) : undefined;
+    const sealedOverlay = pendingOverlay ? this.sealOverlayGif(owner, id, pendingOverlay.bytes) : undefined;
 
     try {
       const row = await this.run(owner.tenantId, async session => {
@@ -286,8 +630,34 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
         );
         const saved = result.rows[0];
         if (!saved) throw new FitnessError('WORKOUT_NOT_FOUND', '运动历史不存在');
+
+        if (pendingOverlay && sealedOverlay !== undefined) {
+          await session.query(
+            `INSERT INTO fitness_users.workout_skeleton_gifs
+              (tenant_id, workout_id, user_id, gif_ciphertext, gif_bytes, width, height, frame_count, etag, updated_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp())
+             ON CONFLICT (tenant_id, workout_id) DO UPDATE SET
+               gif_ciphertext = EXCLUDED.gif_ciphertext,
+               gif_bytes = EXCLUDED.gif_bytes,
+               width = EXCLUDED.width,
+               height = EXCLUDED.height,
+               frame_count = EXCLUDED.frame_count,
+               etag = EXCLUDED.etag,
+               updated_at = clock_timestamp()
+             WHERE fitness_users.workout_skeleton_gifs.user_id = EXCLUDED.user_id`,
+            [
+              owner.tenantId, id, owner.userId, sealedOverlay,
+              pendingOverlay.bytes.byteLength, pendingOverlay.width, pendingOverlay.height,
+              pendingOverlay.frameCount, pendingOverlay.etag,
+            ],
+          );
+        }
         return saved;
       });
+
+      if (overlayGifId && pendingOverlay) {
+        this.consumePendingOverlay(overlayGifId);
+      }
       this.invalidateOwnerWorkout(owner, id);
       return Object.freeze({
         schemaVersion: '1.0' as const,
@@ -305,7 +675,17 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
     }
   }
 
-  private async fetchRow(owner: Owner, workoutId: string): Promise<TrackRow> {
+  private async fetchOverlayRow(owner: Owner, workoutId: string): Promise<OverlayGifRow | undefined> {
+    const result = await this.run(owner.tenantId, session => session.query<OverlayGifRow>(
+      `SELECT gif_ciphertext, gif_bytes, width, height, frame_count, etag
+       FROM fitness_users.workout_skeleton_gifs
+       WHERE tenant_id=$1 AND user_id=$2 AND workout_id=$3`,
+      [owner.tenantId, owner.userId, workoutId],
+    ));
+    return result.rows[0];
+  }
+
+  private async fetchTrackRow(owner: Owner, workoutId: string): Promise<TrackRow> {
     const result = await this.run(owner.tenantId, session => session.query<TrackRow>(
       `SELECT content_sha256, sealed_track FROM fitness_users.workout_pose_tracks
        WHERE tenant_id=$1 AND user_id=$2 AND workout_id=$3`,
@@ -319,19 +699,28 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
   async get(principal: AuthPrincipal, workoutId: string): Promise<PoseTrack> {
     const owner = ownerOf(principal);
     const id = parseUuid(workoutId, 'workoutId');
-    const row = await this.fetchRow(owner, id);
+    const row = await this.fetchTrackRow(owner, id);
     return this.openTrack(owner, id, row.sealed_track);
   }
 
-  async renderGif(principal: AuthPrincipal, workoutId: string): Promise<RenderedSkeletonGif> {
-    const owner = ownerOf(principal);
-    const id = parseUuid(workoutId, 'workoutId');
-    const row = await this.fetchRow(owner, id);
-    return this.renderRow(owner, id, row);
+  private renderOverlayRow(owner: Owner, workoutId: string, row: OverlayGifRow): RenderedSkeletonGif {
+    const key = this.cacheKey(owner, workoutId, `ovl:${row.etag}`);
+    const cached = this.getCached(key);
+    if (cached) return cached;
+    const bytes = this.openOverlayGif(owner, workoutId, row.gif_ciphertext, row.gif_bytes);
+    const result: RenderedSkeletonGif = Object.freeze({
+      bytes,
+      width: row.width,
+      height: row.height,
+      frameCount: row.frame_count,
+      etag: row.etag,
+    });
+    this.putCached(key, result);
+    return result;
   }
 
-  private renderRow(owner: Owner, workoutId: string, row: TrackRow): RenderedSkeletonGif {
-    const key = this.cacheKey(owner, workoutId, row.content_sha256);
+  private renderTrackRow(owner: Owner, workoutId: string, row: TrackRow): RenderedSkeletonGif {
+    const key = this.cacheKey(owner, workoutId, `trk:${row.content_sha256}`);
     const cached = this.getCached(key);
     if (cached) return cached;
     const track = this.openTrack(owner, workoutId, row.sealed_track);
@@ -348,6 +737,15 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
     return result;
   }
 
+  async renderGif(principal: AuthPrincipal, workoutId: string): Promise<RenderedSkeletonGif> {
+    const owner = ownerOf(principal);
+    const id = parseUuid(workoutId, 'workoutId');
+    const overlayRow = await this.fetchOverlayRow(owner, id);
+    if (overlayRow) return this.renderOverlayRow(owner, id, overlayRow);
+    const trackRow = await this.fetchTrackRow(owner, id);
+    return this.renderTrackRow(owner, id, trackRow);
+  }
+
   private async authenticate(auth: FitnessAuth, request: HttpRequest): Promise<AuthPrincipal> {
     const token = extractBearer(request);
     return await auth.authenticate(token);
@@ -357,7 +755,7 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
     const principal = await this.authenticate(auth, request);
     const workoutId = parseUuid(request.params['id'] ?? '', 'id');
     if (Buffer.byteLength(request.body, 'utf8') > MAX_RAW_BODY_BYTES) {
-      throw new FitnessError('POSE_TRACK_TOO_LARGE', `骨架轨迹请求体超过上限`);
+      throw new FitnessError('POSE_TRACK_TOO_LARGE', '骨架轨迹请求体超过上限');
     }
     let parsed: unknown;
     try {
@@ -382,19 +780,39 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
     const principal = await this.authenticate(auth, request);
     const owner = ownerOf(principal);
     const workoutId = parseUuid(request.params['id'] ?? '', 'id');
-    const row = await this.fetchRow(owner, workoutId);
+
+    // Prefer stored video-overlay GIF when present; seamlessly fall back to stick-figure GIF.
+    const overlayRow = await this.fetchOverlayRow(owner, workoutId);
+    if (overlayRow) {
+      if (matchesIfNoneMatch(request.headers['if-none-match'], overlayRow.etag)) {
+        return {
+          status: 304,
+          headers: { etag: overlayRow.etag, 'cache-control': CACHE_CONTROL_PRIVATE },
+          body: '',
+        };
+      }
+      const gif = this.renderOverlayRow(owner, workoutId, overlayRow);
+      return {
+        status: 200,
+        headers: {
+          'content-type': 'image/gif',
+          'cache-control': CACHE_CONTROL_PRIVATE,
+          etag: gif.etag,
+        },
+        body: gif.bytes,
+      };
+    }
+
+    const row = await this.fetchTrackRow(owner, workoutId);
     const etag = skeletonEtagForHash(row.content_sha256);
     if (matchesIfNoneMatch(request.headers['if-none-match'], etag)) {
       return {
         status: 304,
-        headers: {
-          etag,
-          'cache-control': CACHE_CONTROL_PRIVATE,
-        },
+        headers: { etag, 'cache-control': CACHE_CONTROL_PRIVATE },
         body: '',
       };
     }
-    const gif = this.renderRow(owner, workoutId, row);
+    const gif = this.renderTrackRow(owner, workoutId, row);
     return {
       status: 200,
       headers: {
@@ -410,15 +828,12 @@ export class SkeletonPreviewPlugin extends Service implements FitnessSkeletonPre
     const principal = await this.authenticate(auth, request);
     const owner = ownerOf(principal);
     const workoutId = parseUuid(request.params['id'] ?? '', 'id');
-    const row = await this.fetchRow(owner, workoutId);
+    const row = await this.fetchTrackRow(owner, workoutId);
     const etag = `"track-${row.content_sha256.slice(0, 16)}-v1"`;
     if (matchesIfNoneMatch(request.headers['if-none-match'], etag)) {
       return {
         status: 304,
-        headers: {
-          etag,
-          'cache-control': CACHE_CONTROL_PRIVATE,
-        },
+        headers: { etag, 'cache-control': CACHE_CONTROL_PRIVATE },
         body: '',
       };
     }
