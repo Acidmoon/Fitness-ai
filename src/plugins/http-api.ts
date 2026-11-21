@@ -19,6 +19,7 @@ import {
 } from '../http-contracts.ts';
 import { SUPPORTED_EXERCISES } from '../vision-contracts.ts';
 import { compactPoseTrack, type FitnessSkeletonPreview } from '../skeleton-contracts.ts';
+import type { FitnessEmailVerification } from '../mail-contracts.ts';
 
 /** The HTTP entry point owns the listener; nothing else in the runtime binds a port. */
 export interface HttpApiConfig {
@@ -60,6 +61,10 @@ const STATUS_BY_CODE: Readonly<Partial<Record<FitnessErrorCode, number>>> = {
   INPUT_IO: 404,
   AUTH_CONFLICT: 409,
   USER_CONFLICT: 409,
+  AUTH_CODE_INVALID: 400,
+  AUTH_CODE_EXPIRED: 400,
+  AUTH_CODE_RATE_LIMITED: 429,
+  AUTH_EMAIL_UNAVAILABLE: 503,
   INSUFFICIENT_DATA: 422,
   AUTH_LOCKED: 429,
   INFERENCE_BUSY: 503,
@@ -663,7 +668,43 @@ export class HttpApiPlugin extends Service implements FitnessHttp {
   }
 
   private async authRegister(auth: FitnessAuth, context: HttpRequest): Promise<HttpResponse> {
-    return jsonResponse(201, await auth.register({ ...this.jsonObject(context), schemaVersion: '1.0' }));
+    const raw = this.jsonObject(context);
+    let verificationCode: string | undefined;
+    const payload: Record<string, unknown> = { ...raw };
+    if ('verificationCode' in raw) {
+      if (typeof raw.verificationCode !== 'string') {
+        throw new HttpError(400, 'INVALID_ARGUMENTS', 'verificationCode 必须是字符串');
+      }
+      verificationCode = raw.verificationCode.trim();
+      delete payload['verificationCode'];
+    }
+
+    const emailVerification = this.ctx.reflect.get('fitnessEmailVerification', true) as FitnessEmailVerification | undefined;
+    const rawIdentity = raw['identity'];
+    const isEmailIdentity = Boolean(
+      rawIdentity && typeof rawIdentity === 'object' && !Array.isArray(rawIdentity)
+      && (rawIdentity as Record<string, unknown>)['provider'] === 'email',
+    );
+    if (emailVerification && isEmailIdentity) {
+      const cfg = emailVerification.getConfig();
+      const subject = (rawIdentity as Record<string, unknown>)['subject'];
+      if (cfg.emailVerificationRequired) {
+        if (!cfg.emailVerificationEnabled) {
+          throw new HttpError(503, 'AUTH_EMAIL_UNAVAILABLE', '服务端未启用邮箱验证码服务');
+        }
+        if (!verificationCode) {
+          throw new HttpError(400, 'AUTH_CODE_INVALID', '请输入 6 位邮箱验证码');
+        }
+        emailVerification.verifyAndConsume({ email: subject as string, purpose: 'register', code: verificationCode });
+      } else if (verificationCode) {
+        if (!cfg.emailVerificationEnabled) {
+          throw new HttpError(503, 'AUTH_EMAIL_UNAVAILABLE', '服务端未启用邮箱验证码服务');
+        }
+        emailVerification.verifyAndConsume({ email: subject as string, purpose: 'register', code: verificationCode });
+      }
+    }
+
+    return jsonResponse(201, await auth.register({ ...payload, schemaVersion: '1.0' }));
   }
 
   private async authLogin(auth: FitnessAuth, context: HttpRequest): Promise<HttpResponse> {
