@@ -20,6 +20,7 @@ import {
 import { SUPPORTED_EXERCISES } from '../vision-contracts.ts';
 import { compactPoseTrack, type FitnessSkeletonPreview } from '../skeleton-contracts.ts';
 import type { FitnessEmailVerification } from '../mail-contracts.ts';
+import { benchmarkContextFromProfile, type FitnessRecommendation } from '../recommendation-contracts.ts';
 
 /** The HTTP entry point owns the listener; nothing else in the runtime binds a port. */
 export interface HttpApiConfig {
@@ -84,6 +85,11 @@ const STATUS_BY_CODE: Readonly<Partial<Record<FitnessErrorCode, number>>> = {
   APP_UPDATE_UNAVAILABLE: 503,
   APP_UPDATE_NOT_FOUND: 404,
   APP_UPDATE_INVALID: 503,
+  PROFILE_INVALID: 400,
+  PROFILE_VERSION_CONFLICT: 409,
+  RECOMMENDATION_INVALID: 400,
+  RECOMMENDATION_UNAVAILABLE: 503,
+  FEEDBACK_INVALID: 400,
 };
 
 /**
@@ -575,12 +581,32 @@ export class HttpApiPlugin extends Service implements FitnessHttp {
     // The file plugin stays the single owner of video validation; this call also
     // supplies `bytes`, which the pose contract does not carry back.
     const file = await this.ctx.fitnessFiles.openVideo(video.absolute);
+    // Optional authenticated student profile lookup for college fitness benchmark grading.
+    // Anonymous requests or missing profile never fail the assessment.
+    let benchmarkContext = undefined;
+    const rawAuth = context.headers.authorization;
+    if (typeof rawAuth === 'string') {
+      const match = /^Bearer\s+(\S+)$/i.exec(rawAuth.trim());
+      const auth = this.ctx.reflect.get('fitnessAuth', true) as FitnessAuth | undefined;
+      const recommendation = this.ctx.reflect.get('fitnessRecommendation', true) as FitnessRecommendation | undefined;
+      if (match && auth && recommendation) {
+        try {
+          const principal = await auth.authenticate(match[1]!);
+          const profile = await recommendation.getProfile(principal);
+          benchmarkContext = benchmarkContextFromProfile(profile);
+        } catch {
+          benchmarkContext = undefined;
+        }
+      }
+    }
+
     const result = await this.ctx.fitnessVideo.assess({
       path: file.path,
       exercise,
       targetRepetitions,
       sessionId,
       ...(sampleFps === undefined ? {} : { sampleFps }),
+      ...(benchmarkContext === undefined ? {} : { benchmarkContext }),
     });
     const { poses, motion, assessment } = result;
     const basePoseTrack = compactPoseTrack(poses, motion);

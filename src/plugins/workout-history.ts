@@ -1,6 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { Service, type Context } from 'cordis';
-import { FitnessError, type AdviceResult, type DimensionKey, type PolicyReference, type ScoreResult } from '../contracts.ts';
+import {
+  FitnessError,
+  type AdviceResult,
+  type BenchmarkLevel,
+  type DimensionKey,
+  type FindingSeverity,
+  type FitnessBenchmark,
+  type FormLevel,
+  type MovementFinding,
+  type PolicyReference,
+  type ScoreResult,
+} from '../contracts.ts';
 import { DatabaseQueryError, type DatabaseRow, type DatabaseSession } from '../database-contracts.ts';
 import type { AuthPrincipal } from '../auth-contracts.ts';
 import type {
@@ -24,6 +35,10 @@ const UUID = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/i;
 const BASE64URL = /^[A-Za-z0-9_-]+$/;
 const DIMENSION_KEYS: readonly string[] = ['completion', 'rangeOfMotion', 'stability', 'tempo'];
+const FORM_LEVELS: readonly FormLevel[] = ['standard', 'minor-flaw', 'needs-work'];
+const FINDING_SEVERITIES: readonly FindingSeverity[] = ['mild', 'clear'];
+const BENCHMARK_LEVELS: readonly BenchmarkLevel[] = ['excellent', 'good', 'pass', 'improve'];
+const BENCHMARK_UNITS: readonly ('repetitions' | 'seconds')[] = ['repetitions', 'seconds'];
 const MAX_CURSOR_LENGTH = 512;
 const MAX_DETAIL_BYTES = 64 * 1024;
 
@@ -76,7 +91,7 @@ function policy(value: unknown): PolicyReference {
 }
 function scoreResult(value: unknown): ScoreResult {
   const data = object(value);
-  exact(data, ['policy', 'standard', 'total', 'dimensions', 'quality']);
+  exact(data, ['policy', 'standard', 'total', 'dimensions', 'quality', 'formScore', 'formLevel', 'formLabel', 'findings', 'fitnessBenchmark']);
   const reference = policy(data.policy);
   let standard: { readonly exerciseId: string; readonly sourceRevision: string } | undefined;
   if (data.standard !== undefined) {
@@ -107,12 +122,60 @@ function scoreResult(value: unknown): ScoreResult {
     evaluatedRepetitions: integer(qualityData.evaluatedRepetitions, 'score.quality.evaluatedRepetitions', 0, 100_000),
     excludedRepetitions: integer(qualityData.excludedRepetitions, 'score.quality.excludedRepetitions', 0, 100_000),
   });
+  const formScore = data.formScore === undefined ? undefined : number(data.formScore, 'score.formScore', 0, 100);
+  let formLevel: FormLevel | undefined;
+  if (data.formLevel !== undefined) {
+    if (typeof data.formLevel !== 'string' || !FORM_LEVELS.includes(data.formLevel as FormLevel)) invalid('score.formLevel 格式无效');
+    formLevel = data.formLevel as FormLevel;
+  }
+  const formLabel = data.formLabel === undefined ? undefined : text(data.formLabel, 'score.formLabel', 100);
+  let findings: readonly MovementFinding[] | undefined;
+  if (data.findings !== undefined) {
+    if (!Array.isArray(data.findings) || data.findings.length > 32) invalid('score.findings 格式无效');
+    findings = Object.freeze(data.findings.map(item => {
+      const raw = object(item);
+      exact(raw, ['code', 'severity', 'summary', 'tip']);
+      if (typeof raw.severity !== 'string' || !FINDING_SEVERITIES.includes(raw.severity as FindingSeverity)) {
+        invalid('score.findings[].severity 格式无效');
+      }
+      return Object.freeze({
+        code: text(raw.code, 'score.findings[].code', 100),
+        severity: raw.severity as FindingSeverity,
+        summary: text(raw.summary, 'score.findings[].summary', 300),
+        tip: text(raw.tip, 'score.findings[].tip', 300),
+      });
+    }));
+  }
+  let fitnessBenchmark: FitnessBenchmark | undefined;
+  if (data.fitnessBenchmark !== undefined) {
+    const raw = object(data.fitnessBenchmark);
+    exact(raw, ['level', 'label', 'basis', 'observedValue', 'unit', 'note']);
+    if (typeof raw.level !== 'string' || !BENCHMARK_LEVELS.includes(raw.level as BenchmarkLevel)) {
+      invalid('score.fitnessBenchmark.level 格式无效');
+    }
+    if (typeof raw.unit !== 'string' || !BENCHMARK_UNITS.includes(raw.unit as 'repetitions' | 'seconds')) {
+      invalid('score.fitnessBenchmark.unit 格式无效');
+    }
+    fitnessBenchmark = Object.freeze({
+      level: raw.level as BenchmarkLevel,
+      label: text(raw.label, 'score.fitnessBenchmark.label', 120),
+      basis: text(raw.basis, 'score.fitnessBenchmark.basis', 160),
+      observedValue: number(raw.observedValue, 'score.fitnessBenchmark.observedValue', 0, 100_000),
+      unit: raw.unit as 'repetitions' | 'seconds',
+      ...(raw.note === undefined ? {} : { note: text(raw.note, 'score.fitnessBenchmark.note', 300) }),
+    });
+  }
   return Object.freeze({
     policy: reference,
     ...(standard === undefined ? {} : { standard }),
     total: scoreTotal(data.total),
     dimensions: Object.freeze(dimensions),
     quality,
+    ...(formScore === undefined ? {} : { formScore }),
+    ...(formLevel === undefined ? {} : { formLevel }),
+    ...(formLabel === undefined ? {} : { formLabel }),
+    ...(findings === undefined ? {} : { findings }),
+    ...(fitnessBenchmark === undefined ? {} : { fitnessBenchmark }),
   });
 }
 function adviceResult(value: unknown): AdviceResult {

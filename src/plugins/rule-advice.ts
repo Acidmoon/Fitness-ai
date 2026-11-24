@@ -3,7 +3,7 @@ import type { AdviceItem, AdviceResult, FitnessAdvice, ScoreResult, WorkoutSessi
 import type { FitnessExercises, HeuristicTechniqueStandard } from '../exercise-contracts.ts';
 import type { SupportedExercise } from '../vision-contracts.ts';
 
-const POLICY = Object.freeze({ id: 'demo-workout-advice', version: '0.2.0', kind: 'heuristic' as const });
+const POLICY = Object.freeze({ id: 'demo-workout-advice', version: '0.3.0', kind: 'heuristic' as const });
 
 function formatSeconds(ms: number): string {
   const seconds = ms / 1000;
@@ -11,26 +11,37 @@ function formatSeconds(ms: number): string {
 }
 
 const RANGE_ADVICE: Readonly<Record<SupportedExercise, string>> = {
-  squat: '动作幅度指标偏低；参考深蹲示范在舒适可控范围内适当加深屈膝角度，并保持侧面全身入镜。',
-  'push-up': '动作幅度指标偏低；俯卧撑下放幅度不足，请在可控范围内增加屈肘深度。',
-  crunch: '动作幅度指标偏低；卷腹时核心发力带动肩胛离开地面，避免仅靠颈部牵拉。',
-  'sit-up': '动作幅度指标偏低；仰卧起坐需要较完整的躯干抬升，如力量不足可先从卷腹过渡。',
-  plank: '身体直线度指标偏低；平板支撑时注意收紧核心与臀部，避免塌腰或过度抬臀。',
-  'jump-rope': '跳绳起跳幅度指标偏低；保持前脚掌轻快弹性起跳，并确保全身完整入镜。',
-  'sit-and-reach': '前屈幅度指标偏低；保持双膝伸直，呼气时沿腿轴匀速向前伸展，切勿强行弹振。',
-  balance: '单脚站立姿态标准度偏低；保持支撑腿直立、非支撑脚清晰离地，躯干尽量保持中立竖直。',
+  squat: '下蹲幅度偏浅；在膝盖舒适的前提下可以再蹲深一点，侧面全身入镜会更清楚。',
+  'push-up': '俯卧撑下放还不够深；手肘多弯一点让胸口更贴近地面，如果吃力可以先从跪姿练起。',
+  crunch: '卷腹抬起幅度偏小；用腹部发力带动上背离地，别只用脖子往前凑。',
+  'sit-up': '仰卧起坐起身幅度还不够完整；尽量坐起到手肘靠近膝盖，力量不足可先用卷腹过渡。',
+  plank: '平板支撑身体还不够平直；收紧腹部和臀部，避免塌腰或把屁股撅太高。',
+  'jump-rope': '跳绳起跳幅度偏小；保持前脚掌轻快弹性起跳，拍视频时让全身完整入镜。',
+  'sit-and-reach': '坐位体前屈前屈幅度还可以再舒展一点；双腿保持伸直、呼气慢慢往前伸，切忌猛冲弹振，正式厘米数请以体测仪为准。',
+  balance: '单脚站立姿态有些歪斜；支撑腿站直、另一只脚清晰离地，上身尽量保持竖直。',
 };
 
 const STABILITY_ADVICE: Readonly<Record<SupportedExercise, string>> = {
-  squat: '稳定性指标偏低；先减少连续次数，关注下蹲过程中的躯干控制和动作一致性。',
-  'push-up': '稳定性指标偏低；俯卧撑全程收紧核心，保持肩、髋、踝在一条直线上。',
-  crunch: '稳定性指标偏低；控制卷腹抬起与回落节奏，减少借力晃动。',
-  'sit-up': '稳定性指标偏低；匀速完成起身与回落，避免惯性甩动躯干。',
-  plank: '平板支撑稳定性指标偏低；支撑过程中躯干角度波动较大，注意收紧核心并保持匀速呼吸。',
-  'jump-rope': '跳绳节奏稳定性指标偏低；起跳间隔波动较大，可放慢摇绳频率以建立均匀节拍。',
-  'sit-and-reach': '前屈保持阶段稳定性偏低；到达最大伸展位后请静止保持，避免反复弹振。',
-  balance: '单脚站立平衡稳定性偏低；晃动幅度较大，可注视前方固定点并微收核心保持静止。',
+  squat: '下蹲过程中身体有点晃；可以先减少连续次数，放慢速度把每一下做稳。',
+  'push-up': '俯卧撑过程中身体不够稳；全程收紧腹部和臀部，让肩、臀、脚尽量保持一条直线。',
+  crunch: '卷腹起落过程有些晃动；放慢下落节奏，用腹部稳稳控制身体。',
+  'sit-up': '仰卧起坐起身有点借力甩动；匀速起坐与回落，避免惯性猛甩上半身。',
+  plank: '平板支撑过程中身体晃动较明显；保持均匀呼吸别憋气，手肘稳稳撑在肩下。',
+  'jump-rope': '跳绳节奏忽快忽慢；先稍微放慢摇绳速度，找稳均匀节拍再提速。',
+  'sit-and-reach': '前屈到最远后有些晃动或弹振；伸到最远位置后稳稳停住即可，不要来回弹。',
+  balance: '单脚站立晃动较明显；眼睛盯住前方一个固定点，微微收紧腹部把重心稳住。',
 };
+
+const RANGE_FINDING_CODES = new Set([
+  'squat-shallow-depth', 'push-up-shallow-depth', 'crunch-shallow-lift', 'sit-up-shallow-lift',
+  'plank-hip-sag', 'plank-hip-pike', 'plank-alignment',
+  'jump-rope-low-bounce', 'sit-and-reach-short-reach', 'sit-and-reach-knee-bend', 'balance-torso-tilt',
+]);
+
+const STABILITY_FINDING_CODES = new Set([
+  'squat-torso-lean', 'squat-sway', 'push-up-hip-sag', 'push-up-hip-pike', 'push-up-alignment',
+  'crunch-sway', 'sit-up-sway', 'plank-sway', 'jump-rope-uneven-rhythm', 'sit-and-reach-bouncing', 'balance-sway',
+]);
 
 export class RuleAdvicePlugin extends Service implements FitnessAdvice {
   static provide = 'fitnessAdvice';
@@ -57,41 +68,51 @@ export class RuleAdvicePlugin extends Service implements FitnessAdvice {
     const technique = this.resolveTechnique(session.exercise);
     const motionExercise = technique?.motionExercise;
     const isHold = technique?.targetUnit === 'seconds';
+    const findings = score.findings ?? [];
 
     if (score.quality.excludedRepetitions > 0) {
-      add('improve-capture', `有 ${score.quality.excludedRepetitions} 条记录因置信度不足被排除；请检查遮挡、机位和光照后重新采集。`);
+      add('improve-capture', `有 ${score.quality.excludedRepetitions} 段画面因为光线或遮挡没看清，未计入评分；下次调整机位、让全身入镜会更准。`);
     }
     const completion = value('completion');
     if (completion !== undefined && completion < 1) {
       add('check-completion', isHold
-        ? '有效保持总时长尚未达到目标秒数；先确认姿态稳定和拍摄完整，再循序渐进提升目标时长。'
-        : '可评估次数尚未达到目标；先确认记录完整，再根据自身状态调整分组和目标。');
+        ? '有效保持时长还没达到本次目标秒数；先把动作稳住、保证拍摄完整，再慢慢加长时间。'
+        : '这次有效次数还没达到目标；可以先拆成小组完成，或者把单次目标调低一点循序渐进。');
     }
     const range = value('rangeOfMotion');
     if (range !== undefined && range < 0.8) {
-      add('improve-range', (motionExercise ? RANGE_ADVICE[motionExercise] : undefined)
-        ?? '动作幅度指标偏低；参考动作示范检查完成范围，在舒适、可控的范围内练习。');
+      const specific = findings.find(item => RANGE_FINDING_CODES.has(item.code));
+      const fallback = (motionExercise ? RANGE_ADVICE[motionExercise] : undefined)
+        ?? '动作幅度稍微偏小；在身体舒适的范围内把动作做完整。';
+      const detail = specific ? `${specific.summary}；${specific.tip}` : fallback;
+      add('improve-range', motionExercise === 'plank' && !detail.includes('平板支撑')
+        ? `平板支撑${detail}`
+        : motionExercise === 'sit-and-reach' && !detail.includes('前屈')
+          ? `坐位体前屈${detail}`
+          : detail);
     }
     const stability = value('stability');
     if (stability !== undefined && stability < 0.8) {
-      add('improve-stability', (motionExercise ? STABILITY_ADVICE[motionExercise] : undefined)
-        ?? '稳定性指标偏低；先减少连续次数，关注身体控制和动作一致性。');
+      const specific = findings.find(item => STABILITY_FINDING_CODES.has(item.code));
+      const fallback = (motionExercise ? STABILITY_ADVICE[motionExercise] : undefined)
+        ?? '动作过程中身体有些晃动；先放慢速度，把每一下做稳。';
+      add('improve-stability', specific ? `${specific.summary}；${specific.tip}` : fallback);
     }
     const tempo = value('tempo');
     if (tempo !== undefined && tempo < 0.9) {
       const minSec = formatSeconds(technique?.tempo.minMs ?? 2_000);
       const maxSec = formatSeconds(technique?.tempo.maxMs ?? 5_000);
       if (isHold) {
-        add('adjust-tempo', `单次连续保持时长偏离本演示规则的 ${minSec}–${maxSec} 秒区间；可减少中途停顿，循序延长连续保持时间。`);
+        add('adjust-tempo', `单次连续保持时长不在建议的 ${minSec}–${maxSec} 秒区间内；尽量减少中途停顿，循序拉长连续支撑时间。`);
       } else if (motionExercise === 'sit-and-reach') {
-        add('adjust-tempo', `前屈保持时长偏离本演示规则的 ${minSec}–${maxSec} 秒区间；建议到达前屈极值后平稳保持 ${minSec} 秒以上。`);
+        add('adjust-tempo', `前屈保持时长不在建议的 ${minSec}–${maxSec} 秒区间内；伸到最远位置后稳稳停住 ${minSec} 秒以上效果更好。`);
       } else if (motionExercise === 'jump-rope') {
-        add('adjust-tempo', `单次起跳周期偏离本演示规则的 ${minSec}–${maxSec} 秒区间；可调整摇绳频率保持均匀节拍。`);
+        add('adjust-tempo', `每次起跳间隔不在建议的 ${minSec}–${maxSec} 秒区间内；调整一下摇绳速度，保持稳定均匀的节拍。`);
       } else {
-        add('adjust-tempo', `部分动作时长偏离本演示规则的 ${minSec}–${maxSec} 秒区间；可放慢过快动作并检查采集时间。`);
+        add('adjust-tempo', `部分动作做得偏快或偏慢，建议每次控制在 ${minSec}–${maxSec} 秒左右，稳稳完成更有效果。`);
       }
     }
-    if (!items.length) add('maintain', '本次数据满足当前演示规则；保持动作质量，并根据后续记录观察变化。');
+    if (!items.length) add('maintain', '这次动作完成得很稳，继续保持当前节奏和规范度就可以！');
     return Object.freeze({ policy: POLICY, items: Object.freeze(items) });
   }
 }

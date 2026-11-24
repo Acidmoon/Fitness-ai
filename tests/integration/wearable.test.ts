@@ -96,7 +96,7 @@ before(async () => {
   await owner.plugin(PostgresPlugin, { connectionString: adminDatabaseUrl, tls: 'local' }).await();
   await owner.plugin(UserDataProtectionPlugin, cryptoConfig).await();
   // 全新库：四条迁移必须一次跑完，004 就是其中之一。
-  assert.deepEqual(await migrateUserDatabase(owner.fitnessDatabase), { applied: 6, version: 6 });
+  assert.deepEqual(await migrateUserDatabase(owner.fitnessDatabase), { applied: 7, version: 7 });
   await grantUserDatabaseAccess(owner.fitnessDatabase, RUNTIME_ROLE);
   await initializeUserLookupKey(owner.fitnessDatabase, owner.fitnessUserDataProtection);
   await provisionUserTenant(owner.fitnessDatabase, tenantA, 'Wearable tenant A');

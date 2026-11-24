@@ -1,4 +1,4 @@
-import type { AssessmentResult, PolicyReference, Repetition, WorkoutSession } from './contracts.ts';
+import type { AssessmentResult, BenchmarkContext, MovementFinding, PolicyReference, Repetition, WorkoutSession } from './contracts.ts';
 
 export const KEYPOINT_NAMES = [
   'nose', 'left_eye', 'right_eye', 'left_ear', 'right_ear',
@@ -128,6 +128,8 @@ export interface MotionAnalysis {
   readonly holds?: readonly MotionHold[];
   readonly features: readonly MotionFrame[];
   readonly warnings: readonly string[];
+  /** Named plain-language movement details observed across evaluated cycles/holds. */
+  readonly findings?: readonly MovementFinding[];
   readonly workout: WorkoutSession;
 }
 
@@ -136,6 +138,7 @@ export type ArtifactName = 'poses.json' | 'motion.json' | 'workout.json' | 'asse
 export interface VideoAssessmentRequest extends MotionRequest, PoseOptions {
   readonly path: string;
   readonly artifactDirectory?: string;
+  readonly benchmarkContext?: BenchmarkContext;
 }
 
 export interface VideoAssessmentResult {

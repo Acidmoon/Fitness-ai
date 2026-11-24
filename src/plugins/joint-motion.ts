@@ -1,5 +1,5 @@
 import { Service, type Context } from 'cordis';
-import { FitnessError } from '../contracts.ts';
+import { FitnessError, type MovementFinding } from '../contracts.ts';
 import {
   isSupportedExercise, type FitnessMotion, type Keypoint, type KeypointName, type MotionAnalysis,
   type MotionHold, type MotionRepetition, type MotionRequest, type PoseFrame,
@@ -167,6 +167,8 @@ interface Feature {
   bodyLength: number | null;
   kneeAngle: number | null;
   upright: boolean;
+  /** Signed hip vertical offset normalized by body length (> 0 means hip sagging toward floor, < 0 means hip piking up). */
+  hipSagRatio: number | null;
 }
 
 function namesFor(side: Side, parts: readonly string[]): KeypointName[] {
@@ -210,7 +212,7 @@ function extractBalance(poses: PoseSequence, profile: BalanceHoldProfile): { sid
     if (!selected.every(point => inBounds(point, poses))) {
       return {
         ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
+        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false, hipSagRatio: null,
       };
     }
     const byName = (name: KeypointName) => frame.keypoints.find(item => item.name === name)!;
@@ -232,7 +234,7 @@ function extractBalance(poses: PoseSequence, profile: BalanceHoldProfile): { sid
     if (bodyAlignment === null || span < EPSILON) {
       return {
         ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
+        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false, hipSagRatio: null,
       };
     }
     const torsoInclination = Math.atan2(Math.abs(midShoulder.x - midHip.x), Math.abs(midShoulder.y - midHip.y)) * 180 / Math.PI;
@@ -259,6 +261,7 @@ function extractBalance(poses: PoseSequence, profile: BalanceHoldProfile): { sid
       bodyLength: span,
       kneeAngle: null,
       upright,
+      hipSagRatio: null,
     };
   });
 
@@ -364,7 +367,7 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
     if (!selected.every(point => inBounds(point, poses))) {
       return {
         ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
+        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false, hipSagRatio: null,
       };
     }
     const point = (name: string) => frame.keypoints.find(item => item.name === `${side}_${name}`)!;
@@ -384,7 +387,7 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
       if (hipAngle === null || kneeAngle === null || bodyAlignment === null || legLength < EPSILON) {
         return {
           ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-          signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
+          signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false, hipSagRatio: null,
         };
       }
       if (frame.timestampMs - lastValid > MAX_GAP_MS) {
@@ -405,6 +408,7 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
         bodyLength: legLength,
         kneeAngle,
         upright: false,
+        hipSagRatio: null,
       };
     }
 
@@ -412,7 +416,7 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
     if (raw === null || bodyAlignment === null || span < EPSILON) {
       return {
         ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
+        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false, hipSagRatio: null,
       };
     }
     if (foreshortening.enabled) {
@@ -434,6 +438,15 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
     if (frame.timestampMs - lastValid > MAX_GAP_MS) angleHistory.length = 0;
     lastValid = frame.timestampMs;
     const smoothed = medianPush(angleHistory, raw);
+    let hipSagRatio: number | null = null;
+    if (exercise === 'plank' || exercise === 'push-up') {
+      const dx = ankle.x - shoulder.x;
+      if (Math.abs(dx) > EPSILON) {
+        const t = Math.max(0, Math.min(1, (hip.x - shoulder.x) / dx));
+        const lineY = shoulder.y + t * (ankle.y - shoulder.y);
+        hipSagRatio = (hip.y - lineY) / span;
+      }
+    }
     return {
       ...base,
       angle: smoothed,
@@ -444,6 +457,7 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
       signal: exercise === 'jump-rope' ? hip.y : null,
       kneeAngle: null,
       upright: false,
+      hipSagRatio,
     };
   });
   if (exercise === 'jump-rope') normalizeSignal(frames);
@@ -770,6 +784,238 @@ function adaptProfile(profile: Profile, features: readonly Feature[]): Profile {
   return Object.freeze({ ...profile, threshold, enterDelta: Math.max(2, enterAt - threshold) });
 }
 
+function finding(code: string, severity: 'mild' | 'clear', summary: string, tip: string): MovementFinding {
+  return Object.freeze({ code, severity, summary, tip });
+}
+
+/**
+ * Translates 2D kinematic observations into plain-language movement details
+ * that students can act on immediately without sports-science jargon.
+ */
+function buildMovementFindings(
+  exercise: SupportedExercise,
+  features: readonly Feature[],
+  repetitions: readonly MotionRepetition[],
+): readonly MovementFinding[] {
+  if (!repetitions.length) return Object.freeze([]);
+  const findings: MovementFinding[] = [];
+  const activeFrames = features.filter(frame =>
+    frame.angle !== null && repetitions.some(rep => frame.timestampMs >= rep.startMs && frame.timestampMs <= rep.endMs),
+  );
+  const avgRange = mean(repetitions.map(rep => rep.rangeOfMotion));
+  const avgStability = mean(repetitions.map(rep => rep.stability));
+
+  switch (exercise) {
+    case 'squat': {
+      if (avgRange < 0.8) {
+        findings.push(finding(
+          'squat-shallow-depth',
+          avgRange < 0.6 ? 'clear' : 'mild',
+          '下蹲幅度偏浅',
+          '在膝盖不疼的前提下，可以试着再往下蹲一点，让大腿尽量接近水平。',
+        ));
+      }
+      const leanValues = activeFrames.map(f => f.torsoInclination).filter((v): v is number => v !== null);
+      if (leanValues.length && percentile(leanValues, 0.85) > 38) {
+        findings.push(finding(
+          'squat-torso-lean',
+          percentile(leanValues, 0.85) > 48 ? 'clear' : 'mild',
+          '下蹲时上身前倾较多',
+          '眼睛看前方，胸口微微挺起，感觉像往后坐凳子一样往下蹲。',
+        ));
+      } else if (avgStability < 0.8) {
+        findings.push(finding(
+          'squat-sway',
+          avgStability < 0.65 ? 'clear' : 'mild',
+          '下蹲过程中身体有点晃',
+          '双脚踩稳与肩同宽，放慢速度，下蹲和起身保持连贯平稳。',
+        ));
+      }
+      break;
+    }
+    case 'push-up': {
+      if (avgRange < 0.8) {
+        findings.push(finding(
+          'push-up-shallow-depth',
+          avgRange < 0.6 ? 'clear' : 'mild',
+          '俯卧撑下放还不够深',
+          '撑下去时手肘多弯一点，让胸口更靠近地面；如果吃力可以先从跪姿练起。',
+        ));
+      }
+      const sagValues = activeFrames.map(f => f.hipSagRatio).filter((v): v is number => v !== null);
+      if (avgStability < 0.8 && sagValues.length) {
+        const avgSag = mean(sagValues);
+        if (avgSag > 0.04) {
+          findings.push(finding(
+            'push-up-hip-sag',
+            avgStability < 0.65 ? 'clear' : 'mild',
+            '撑起或下放时腰部有下塌',
+            '收紧肚子和臀部，让肩膀、腰臀和脚踝尽量连成一条直线。',
+          ));
+        } else if (avgSag < -0.04) {
+          findings.push(finding(
+            'push-up-hip-pike',
+            avgStability < 0.65 ? 'clear' : 'mild',
+            '俯卧撑时臀部抬得偏高',
+            '把臀部稍微往下放平，别撅屁股，保持全身平直。',
+          ));
+        } else {
+          findings.push(finding(
+            'push-up-alignment',
+            avgStability < 0.65 ? 'clear' : 'mild',
+            '俯卧撑身体不够平直',
+            '全程收紧腰腹，尽量让身体像一块平板一样上下移动。',
+          ));
+        }
+      }
+      break;
+    }
+    case 'crunch': {
+      if (avgRange < 0.8) {
+        findings.push(finding(
+          'crunch-shallow-lift',
+          avgRange < 0.6 ? 'clear' : 'mild',
+          '卷腹抬起幅度偏小',
+          '用腹部发力把上背和肩胛卷离地面，不要只用脖子往前凑。',
+        ));
+      }
+      if (avgStability < 0.8) {
+        findings.push(finding(
+          'crunch-sway',
+          avgStability < 0.65 ? 'clear' : 'mild',
+          '卷腹起落过程有点借力晃动',
+          '放慢回落速度，感受腹部稳稳控制身体上下。',
+        ));
+      }
+      break;
+    }
+    case 'sit-up': {
+      if (avgRange < 0.8) {
+        findings.push(finding(
+          'sit-up-shallow-lift',
+          avgRange < 0.6 ? 'clear' : 'mild',
+          '仰卧起坐起身幅度还不够完整',
+          '尽量坐起来让手肘靠近膝盖，回落时让背部贴回垫子；觉得吃力可先练卷腹过渡。',
+        ));
+      }
+      if (avgStability < 0.8) {
+        findings.push(finding(
+          'sit-up-sway',
+          avgStability < 0.65 ? 'clear' : 'mild',
+          '起身过程有借力甩动',
+          '匀速坐起和躺下，尽量不要靠惯性猛甩上半身或硬拽后脑勺。',
+        ));
+      }
+      break;
+    }
+    case 'plank': {
+      const sagValues = activeFrames.map(f => f.hipSagRatio).filter((v): v is number => v !== null);
+      if (avgRange < 0.8) {
+        const avgSag = sagValues.length ? mean(sagValues) : 0;
+        if (avgSag > 0.03) {
+          findings.push(finding(
+            'plank-hip-sag',
+            avgRange < 0.6 ? 'clear' : 'mild',
+            '平板支撑时腰部往下塌了',
+            '收紧肚子并夹紧臀部，把腰托平，如果腰开始酸就先停下休息。',
+          ));
+        } else if (avgSag < -0.03) {
+          findings.push(finding(
+            'plank-hip-pike',
+            avgRange < 0.6 ? 'clear' : 'mild',
+            '平板支撑时臀部抬得太高',
+            '把臀部往下压一点，让肩、臀、脚尽量在一条直线上。',
+          ));
+        } else {
+          findings.push(finding(
+            'plank-alignment',
+            avgRange < 0.6 ? 'clear' : 'mild',
+            '平板支撑身体不够平直',
+            '收紧腰腹和臀部，保持头、肩、臀、脚成一条直线。',
+          ));
+        }
+      }
+      if (avgStability < 0.8) {
+        findings.push(finding(
+          'plank-sway',
+          avgStability < 0.65 ? 'clear' : 'mild',
+          '支撑过程中身体有些晃动',
+          '保持匀速呼吸别憋气，手肘稳稳撑在肩膀正下方。',
+        ));
+      }
+      break;
+    }
+    case 'jump-rope': {
+      if (avgRange < 0.8) {
+        findings.push(finding(
+          'jump-rope-low-bounce',
+          avgRange < 0.55 ? 'clear' : 'mild',
+          '起跳幅度偏小或动作较浅',
+          '用前脚掌轻快有弹性地起跳，拍视频时尽量让全身完整入镜。',
+        ));
+      }
+      if (avgStability < 0.8) {
+        findings.push(finding(
+          'jump-rope-uneven-rhythm',
+          avgStability < 0.65 ? 'clear' : 'mild',
+          '跳绳节奏忽快忽慢',
+          '可以先稍微放慢摇绳速度，找准均匀的起跳节拍再提速。',
+        ));
+      }
+      break;
+    }
+    case 'sit-and-reach': {
+      if (avgRange < 0.8) {
+        findings.push(finding(
+          'sit-and-reach-short-reach',
+          avgRange < 0.6 ? 'clear' : 'mild',
+          '前屈拉伸的幅度还可以再舒展一点',
+          '呼气时顺着双腿方向慢慢往前伸，量力而行，不要猛冲拉伤。',
+        ));
+      }
+      const kneeAngles = activeFrames.map(f => f.kneeAngle).filter((v): v is number => v !== null);
+      if (kneeAngles.length && percentile(kneeAngles, 0.2) < 162) {
+        findings.push(finding(
+          'sit-and-reach-knee-bend',
+          percentile(kneeAngles, 0.2) < 153 ? 'clear' : 'mild',
+          '前伸时膝盖有点微弯',
+          '体测要求双腿全程伸直，膝盖尽量贴住地面，不用为了够远而弯腿。',
+        ));
+      }
+      if (avgStability < 0.8) {
+        findings.push(finding(
+          'sit-and-reach-bouncing',
+          avgStability < 0.65 ? 'clear' : 'mild',
+          '前伸到最远后有点晃动或弹振',
+          '伸到自己最远的位置后稳稳停住 2 秒以上，避免一顿一顿往前弹。',
+        ));
+      }
+      break;
+    }
+    case 'balance': {
+      const tilts = activeFrames.map(f => f.torsoInclination).filter((v): v is number => v !== null);
+      if (avgRange < 0.8 || (tilts.length && percentile(tilts, 0.85) > 12)) {
+        findings.push(finding(
+          'balance-torso-tilt',
+          avgRange < 0.6 ? 'clear' : 'mild',
+          '单脚站立时上身有些歪斜',
+          '支撑腿站直，抬起的那只脚离地更清晰一些，眼睛盯住前方一个固定点。',
+        ));
+      }
+      if (avgStability < 0.8) {
+        findings.push(finding(
+          'balance-sway',
+          avgStability < 0.65 ? 'clear' : 'mild',
+          '单脚站立时身体晃动较明显',
+          '微微收紧腹部和脚踝，把重心稳在支撑脚掌中间。',
+        ));
+      }
+      break;
+    }
+  }
+  return Object.freeze(findings);
+}
+
 export class JointMotionPlugin extends Service implements FitnessMotion {
   static provide = 'fitnessMotion';
   constructor(ctx: Context) { super(ctx, 'fitnessMotion'); }
@@ -822,15 +1068,19 @@ export class JointMotionPlugin extends Service implements FitnessMotion {
           : '没有检测到可信的完整动作周期；不能据此产生运动评分');
       }
     }
+    const findings = buildMovementFindings(request.exercise, extracted.features, repetitions);
     const workout = Object.freeze({
       schemaVersion: '1.0' as const, sessionId: request.sessionId, exercise: request.exercise,
       targetRepetitions: request.targetRepetitions, repetitions: Object.freeze(repetitions),
+      ...(findings.length ? { findings } : {}),
     });
     const base = {
       schemaVersion: '1.0' as const,
       policy: Object.freeze({ id: `joint-${profile.mode}-${request.exercise}`, version: profile.policyVersion, kind: 'heuristic' as const }),
       exercise: request.exercise, side: extracted.side, validFrames, rejectedFrames: extracted.features.length - validFrames,
-      repetitions: Object.freeze(repetitions), features, warnings: Object.freeze(warnings), workout,
+      repetitions: Object.freeze(repetitions), features, warnings: Object.freeze(warnings),
+      ...(findings.length ? { findings } : {}),
+      workout,
     };
     const result: MotionAnalysis = Object.freeze(holds ? { ...base, holds: Object.freeze(holds) } : base);
     this.ctx.emit('fitness/motion-produced', result);

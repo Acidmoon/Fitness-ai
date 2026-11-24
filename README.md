@@ -279,3 +279,8 @@ pnpm evaluate:videos "C:\videos" artifacts/evaluation-run-001
 页面渲染的数值全部来自后端响应，前端不重算评分：总分 `score.total`、分项 `score.dimensions[]`、数据质量 `score.quality`、建议 `advice.items[]`、运动摘要与警告 `motion.*`。非 2xx 响应按统一错误信封原样展示 `error.code` 与 `error.message`。同步推理可能耗时数十秒，页面提供等待态与已等待秒数。
 
 页面顶部固定标注：评分与建议来自未标定的演示规则，不代表体测标准，也不代表识别准确率（当前没有人工标注真值）。装载命令与接口清单见 [HTTP 入口契约](docs/http-api-contract.md)。
+
+## 高校体适能双轴评分与个性化推荐（Phase 1）
+
+- 评分结果在保持原有 `total` / `dimensions` / `quality` 兼容的前提下，新增纯动作规范分 `formScore`、通俗评级 `formLevel`/`formLabel`、具名动作细节 `findings` 及可选高校体能参考 `fitnessBenchmark`（单目 2D 不伪造坐位体前屈厘米等级）。
+- 启用用户库后自动装载 `RecommendationPlugin`（服务名 `fitnessRecommendation`，迁移 `007`，强制 RLS 与加密存储），提供学生画像、今日安全个性化推荐与练后体感反馈接口。详见 [双轴评分与个性化推荐契约](docs/scoring-and-recommendation.md)。

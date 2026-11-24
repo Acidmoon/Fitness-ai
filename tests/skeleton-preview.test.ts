@@ -973,7 +973,7 @@ test('migrations 005 and 006 are registered with checksums, FORCE RLS, ON DELETE
   const migrations = await userMigrations();
   assert.deepEqual(
     migrations.map(m => [m.version, m.name]),
-    [[1, 'users'], [2, 'auth'], [3, 'workout-history'], [4, 'wearable'], [5, 'pose-tracks'], [6, 'skeleton-gifs']],
+    [[1, 'users'], [2, 'auth'], [3, 'workout-history'], [4, 'wearable'], [5, 'pose-tracks'], [6, 'skeleton-gifs'], [7, 'student-profile-and-recommendations']],
   );
   const m5 = migrations[4]!;
   assert.match(m5.checksum, /^[a-f0-9]{64}$/);
