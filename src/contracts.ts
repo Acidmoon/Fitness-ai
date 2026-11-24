@@ -8,12 +8,45 @@ export interface Repetition {
   readonly confidence: number;
 }
 
+export type FormLevel = 'standard' | 'minor-flaw' | 'needs-work';
+export type FindingSeverity = 'mild' | 'clear';
+
+/** Plain-language movement detail observed during analysis; never exposes raw jargon. */
+export interface MovementFinding {
+  readonly code: string;
+  readonly severity: FindingSeverity;
+  readonly summary: string;
+  readonly tip: string;
+}
+
+export type BenchmarkSex = 'male' | 'female';
+export type CollegeGradeGroup = 'freshman-sophomore' | 'junior-senior' | 'other';
+export type BenchmarkLevel = 'excellent' | 'good' | 'pass' | 'improve';
+
+export interface BenchmarkContext {
+  readonly sex: BenchmarkSex;
+  readonly gradeGroup: CollegeGradeGroup;
+}
+
+export interface FitnessBenchmark {
+  readonly level: BenchmarkLevel;
+  readonly label: string;
+  readonly basis: string;
+  readonly observedValue: number;
+  readonly unit: 'repetitions' | 'seconds';
+  readonly note?: string;
+}
+
 export interface WorkoutSession {
   readonly schemaVersion: '1.0';
   readonly sessionId: string;
   readonly exercise: string;
   readonly targetRepetitions: number;
   readonly repetitions: readonly Repetition[];
+  /** Optional posture/motion details detected upstream for targeted plain-language coaching. */
+  readonly findings?: readonly MovementFinding[];
+  /** Optional student reference context for college fitness benchmarking. */
+  readonly benchmarkContext?: BenchmarkContext;
 }
 
 export type DimensionKey = 'completion' | 'rangeOfMotion' | 'stability' | 'tempo';
@@ -42,6 +75,13 @@ export interface ScoreResult {
     readonly evaluatedRepetitions: number;
     readonly excludedRepetitions: number;
   };
+  /** Pure movement-quality score (0–100), independent of caller target completion. */
+  readonly formScore?: number;
+  readonly formLevel?: FormLevel;
+  readonly formLabel?: string;
+  readonly findings?: readonly MovementFinding[];
+  /** Present only when student reference context is provided and a standard reference exists. */
+  readonly fitnessBenchmark?: FitnessBenchmark;
 }
 
 export interface AdviceItem {
@@ -137,6 +177,11 @@ export type FitnessErrorCode =
   | 'APP_UPDATE_UNAVAILABLE'
   | 'APP_UPDATE_NOT_FOUND'
   | 'APP_UPDATE_INVALID'
+  | 'PROFILE_INVALID'
+  | 'PROFILE_VERSION_CONFLICT'
+  | 'RECOMMENDATION_INVALID'
+  | 'RECOMMENDATION_UNAVAILABLE'
+  | 'FEEDBACK_INVALID'
   | 'DATA_PROTECTION_CONFIG'
   | 'DATA_PROTECTION_FAILED'
   | 'OUTBOX_LEASE_LOST'
