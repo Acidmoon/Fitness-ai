@@ -74,17 +74,17 @@
 ```json
 {
   "schemaVersion": "1.0",
-  "versionCode": 6,
-  "versionName": "1.4.0",
-  "minSupportedVersionCode": 3,
-  "apkUrl": "https://releases.example.com/download/2cb797251c53b262",
-  "sha256": "234006e0229c5b4e4724e86085d1f1a80da55f1611264fe9ec046c500b601a84",
-  "bytes": 10798209,
+  "versionCode": 10,
+  "versionName": "1.4.4",
+  "minSupportedVersionCode": 1,
+  "apkUrl": "https://cdn.example.com/releases/tishineng-v1.4.4-release.apk",
+  "sha256": "9d120d6351248b7e095fb1ee0f705a988d17a4ddbd7dbbb3bb1558b63d542cea",
+  "bytes": 1891390,
   "releaseNotes": [
-    "新增训练记录详情骨架动图回放",
-    "支持应用内检查更新、SHA-256 校验与安装"
+    "支持 HTTP Range 断点续传与网络波动自动重连，解决下载卡住不动问题",
+    "修复点击取消下载后界面卡死的问题，取消时自动保留已下载进度"
   ],
-  "publishedAt": "2026-11-20T16:00:00.000Z",
+  "publishedAt": "2026-11-21T12:41:21.813Z",
   "mandatory": false
 }
 ```
@@ -94,3 +94,22 @@
 - `apkUrl` **仅允许 `https:` 协议**，拒绝 `http:`、内嵌凭据及非法 URL。
 - `minSupportedVersionCode` 必须在 `1..versionCode` 范围内。
 - `sha256` 必须为 64 位十六进制串（响应归一化为小写）；`bytes` 必须为正整数；`publishedAt` 必须为带时区的 ISO 8601 时间。
+
+### 发布与 CDN 分发工作流
+
+后端本身只负责提供 `GET /api/app/android/latest` 清单发现接口，不托管 APK 文件，也不耦合客户端构建环境。当前生产采用「**客户端源码私有托管 + 本机签名构建 + COS CDN 主分发 + 本仓库 GitHub Releases 公开归档 + 服务端清单原子热重载**」链路：
+
+1. **仓库与公开边界**
+   - Android 客户端源码独立私密托管，**不放入本公开仓库**，也**不通过本公开仓库的 GitHub Actions 拉取私有客户端源码**（避免公开构建日志与凭据泄露风险）。
+   - 本仓库的 **GitHub Releases**（Tag 约定 `app-v<versionName>`，例如 `app-v1.4.4`）仅作为公开安装包发布与版本归档渠道，附带版本化 APK 与 `SHA256SUMS.txt` 校验文件。
+2. **端到端发布步骤**
+   - 在客户端工程递增 `versionCode` 与 `versionName`，于本机执行 Gradle `assembleRelease` 生成签名安装包。
+   - 将 APK 上传至对象存储与自定义 HTTPS CDN（路径 `releases/tishineng-v<versionName>-release.apk`，响应头 `Cache-Control: public, max-age=31536000, immutable`，支持 `Accept-Ranges: bytes`），并从公网 CDN 回源拉取验证文件体积与 SHA-256。
+   - 按上述 `schemaVersion: "1.0"` 契约生成并严格校验发布清单 JSON。
+   - 同步创建或更新 `Acidmoon/Fitness-ai` 对应 `app-v<versionName>` 的 GitHub Release（说明中同时给出国内 CDN 直链与 GitHub Release 备用附件）。
+   - 通过临时文件写入 + `mv` 原子替换服务端 `FITNESS_APP_RELEASES_FILE`；`AppUpdatePlugin` 按 `(mtimeMs, size)` 自动热重载，无需重启后端进程，随后回查 `GET /api/app/android/latest` 确认线上返回与本次发布的 `versionCode`、`versionName`、`sha256`、`bytes`、`apkUrl` 完全一致。
+3. **更新边界与运维约束**
+   - 原生 Android 客户端走「应用内检查更新 → HTTPS Range 断点续传下载 → 体积与 SHA-256 严格校验 → 系统安装器安装」的整包更新流程，不涉及免安装静默替换原生代码。
+   - **不可变 CDN 缓存保护**：由于版本化 APK 启用了长期 `immutable` 缓存，严禁使用不同哈希的新包覆盖已发布的同名对象；每次重新出包必须递增 `versionCode` 与 `versionName`。
+   - **原子替换清单**：更新服务端清单必须先写同目录临时文件再 `mv` 覆盖，防止并发请求读到截断 JSON 触发 `503 APP_UPDATE_INVALID`。
+   - **密钥隔离**：签名 keystore、对象存储凭证与服务器部署路径仅保留在本地/服务端忽略文件与环境变量中，绝不写入仓库源码、提交历史或公开 Release 说明。
