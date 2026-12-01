@@ -5,6 +5,7 @@ import {
 } from '../contracts.ts';
 
 import type { HeuristicTechniqueStandard } from '../exercise-contracts.ts';
+import { getMotionRule } from '../motion-rules.ts';
 
 function round(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100;
@@ -14,17 +15,12 @@ function dimension(key: DimensionKey, label: string, value: number, weight: numb
   return Object.freeze({ key, label, value, weight, points: round(value * weight) });
 }
 
+const DEFAULT_LABELS: Readonly<Record<DimensionKey, string>> = Object.freeze({
+  completion: '可评估次数完成度', rangeOfMotion: '动作幅度', stability: '稳定性', tempo: '节奏',
+});
+
 function labelsFor(standard: HeuristicTechniqueStandard): Readonly<Record<DimensionKey, string>> {
-  if (standard.motionExercise === 'plank') {
-    return { completion: '支撑时长完成度', rangeOfMotion: '姿态标准度', stability: '稳定性', tempo: '单次持续时长' };
-  }
-  if (standard.motionExercise === 'balance') {
-    return { completion: '平衡时长完成度', rangeOfMotion: '姿态标准度', stability: '平衡稳定性', tempo: '单次持续时长' };
-  }
-  if (standard.motionExercise === 'sit-and-reach') {
-    return { completion: '可评估次数完成度', rangeOfMotion: '前屈幅度', stability: '静态稳定性', tempo: '保持时长' };
-  }
-  return { completion: '可评估次数完成度', rangeOfMotion: '动作幅度', stability: '稳定性', tempo: '节奏' };
+  return getMotionRule(standard.motionExercise)?.scoring.dimensionLabels ?? DEFAULT_LABELS;
 }
 
 export class RuleScoringPlugin extends Service implements FitnessScoring {

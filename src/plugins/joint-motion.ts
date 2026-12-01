@@ -1,6 +1,11 @@
 import { Service, type Context } from 'cordis';
 import { FitnessError } from '../contracts.ts';
 import {
+  getMotionRule,
+  type AlignmentHoldMotionConfig, type BalanceHoldMotionConfig, type JointCycleMotionConfig,
+  type JointMeasure, type MotionRuleConfig, type ReachHoldMotionConfig, type VerticalOscillationMotionConfig,
+} from '../motion-rules.ts';
+import {
   isSupportedExercise, type FitnessMotion, type Keypoint, type KeypointName, type MotionAnalysis,
   type MotionHold, type MotionRepetition, type MotionRequest, type PoseFrame,
   type PoseSequence, type SupportedExercise,
@@ -49,110 +54,12 @@ function torsoLift(shoulder: Keypoint, hip: Keypoint): number | null {
   return Math.atan2(dy, dx) * 180 / Math.PI;
 }
 
-type Measure = 'knee' | 'elbow' | 'hip' | 'torsoLift';
-
-interface CycleProfile {
-  readonly mode: 'cycle';
-  readonly policyVersion: string;
-  readonly parts: readonly string[];
-  readonly measure: Measure;
-  readonly extendedAt: 'high' | 'low';
-  readonly threshold: number;
-  readonly enterDelta: number;
-  readonly minRange: number;
-  readonly stability: 'torso' | 'alignment' | 'lift';
-}
-
-interface PlankHoldProfile {
-  readonly mode: 'hold';
-  readonly variant: 'plank';
-  readonly policyVersion: string;
-  readonly parts: readonly string[];
-  /** Max degrees away from a straight shoulder–hip–ankle line. */
-  readonly toleranceDeg: number;
-  /** Max |shoulder.y − ankle.y| / body length for a horizontal plank. */
-  readonly maxSlope: number;
-  readonly minHoldMs: number;
-}
-
-interface BalanceHoldProfile {
-  readonly mode: 'hold';
-  readonly variant: 'balance';
-  readonly policyVersion: string;
-  readonly bilateralParts: readonly KeypointName[];
-  /** Max degrees torso may tilt away from vertical. */
-  readonly maxTorsoTiltDeg: number;
-  /** Min vertical ankle separation divided by shoulder-to-standing-ankle span. */
-  readonly minAnkleElevation: number;
-  readonly minHoldMs: number;
-}
-
-interface OscillationProfile {
-  readonly mode: 'oscillation';
-  readonly policyVersion: string;
-  readonly parts: readonly string[];
-  /** Min vertical travel in body lengths for one jump. */
-  readonly minAmplitude: number;
-  readonly minIntervalMs: number;
-}
-
-interface ReachProfile {
-  readonly mode: 'reach';
-  readonly policyVersion: string;
-  readonly parts: readonly string[];
-  /** Max hip–trunk flexion angle (degrees) that counts as leaning forward. */
-  readonly maxHipAngleDeg: number;
-  /** Min knee extension angle (degrees) so bent knees do not qualify as sit-and-reach. */
-  readonly minKneeAngleDeg: number;
-  /** Min wrist projection along the hip→ankle leg axis (0 = hip, 1 = ankle). */
-  readonly minReachRatio: number;
-  /** Max |ankle.y − hip.y| / legLength confirming seated horizontal legs. */
-  readonly maxLegSlope: number;
-  readonly minHoldMs: number;
-}
-
-type Profile = CycleProfile | PlankHoldProfile | BalanceHoldProfile | OscillationProfile | ReachProfile;
-
-/**
- * Each profile is an explicit, uncalibrated 2D heuristic. Thresholds follow the
- * 2D-rule family used for squat/push-up; they must not be read as clinical or
- * official campus fitness-test standards.
- */
-const PROFILES: Readonly<Record<SupportedExercise, Profile>> = Object.freeze({
-  squat: {
-    mode: 'cycle', policyVersion: '0.3.0', parts: ['shoulder', 'hip', 'knee', 'ankle'], measure: 'knee',
-    extendedAt: 'high', threshold: 160, enterDelta: 10, minRange: 30, stability: 'torso',
-  },
-  'push-up': {
-    mode: 'cycle', policyVersion: '0.3.0', parts: ['shoulder', 'elbow', 'wrist', 'hip', 'ankle'], measure: 'elbow',
-    extendedAt: 'high', threshold: 155, enterDelta: 10, minRange: 30, stability: 'alignment',
-  },
-  crunch: {
-    mode: 'cycle', policyVersion: '0.1.0', parts: ['shoulder', 'hip', 'knee', 'ankle'], measure: 'torsoLift',
-    extendedAt: 'low', threshold: 15, enterDelta: 6, minRange: 20, stability: 'lift',
-  },
-  'sit-up': {
-    mode: 'cycle', policyVersion: '0.1.0', parts: ['shoulder', 'hip', 'knee', 'ankle'], measure: 'torsoLift',
-    extendedAt: 'low', threshold: 15, enterDelta: 6, minRange: 45, stability: 'lift',
-  },
-  plank: {
-    mode: 'hold', variant: 'plank', policyVersion: '0.1.0', parts: ['shoulder', 'hip', 'knee', 'ankle'],
-    toleranceDeg: 25, maxSlope: 0.5, minHoldMs: 3_000,
-  },
-  'jump-rope': {
-    mode: 'oscillation', policyVersion: '0.1.0', parts: ['shoulder', 'hip', 'ankle'],
-    minAmplitude: 0.03, minIntervalMs: 350,
-  },
-  'sit-and-reach': {
-    mode: 'reach', policyVersion: '0.1.0', parts: ['shoulder', 'wrist', 'hip', 'knee', 'ankle'],
-    maxHipAngleDeg: 85, minKneeAngleDeg: 145, minReachRatio: 0.55, maxLegSlope: 0.55, minHoldMs: 1_500,
-  },
-  balance: {
-    mode: 'hold', variant: 'balance', policyVersion: '0.1.0',
-    bilateralParts: ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip', 'left_ankle', 'right_ankle'],
-    maxTorsoTiltDeg: 25, minAnkleElevation: 0.06, minHoldMs: 3_000,
-  },
-});
+type Profile =
+  | JointCycleMotionConfig
+  | AlignmentHoldMotionConfig
+  | BalanceHoldMotionConfig
+  | VerticalOscillationMotionConfig
+  | ReachHoldMotionConfig;
 
 /** Mutable during extraction (signal normalization); frozen before it leaves `analyze`. */
 interface Feature {
@@ -183,12 +90,14 @@ function inBounds(point: Keypoint, poses: PoseSequence): boolean {
     && point.y >= 0 && point.y < poses.video.height;
 }
 
-function measureAngle(measure: Measure, point: (name: string) => Keypoint): number | null {
+function measureAngle(measure: JointMeasure, point: (name: string) => Keypoint): number | null {
   switch (measure) {
     case 'knee': return jointAngle(point('hip'), point('knee'), point('ankle'));
     case 'elbow': return jointAngle(point('shoulder'), point('elbow'), point('wrist'));
     case 'hip': return jointAngle(point('shoulder'), point('hip'), point('knee'));
+    case 'hipAnkle': return jointAngle(point('shoulder'), point('hip'), point('ankle'));
     case 'torsoLift': return torsoLift(point('shoulder'), point('hip'));
+    case 'backArch': return jointAngle(point('shoulder'), point('hip'), point('ankle'));
   }
 }
 
@@ -196,7 +105,7 @@ function midpoint(a: Keypoint, b: Keypoint, name: KeypointName): Keypoint {
   return { name, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, confidence: (a.confidence + b.confidence) / 2 };
 }
 
-function extractBalance(poses: PoseSequence, profile: BalanceHoldProfile): { side: Side; features: Feature[] } {
+function extractBalance(poses: PoseSequence, profile: BalanceHoldMotionConfig): { side: Side; features: Feature[] } {
   const angleHistory: number[] = [];
   const elevationHistory: number[] = [];
   let lastValid = -Infinity;
@@ -344,7 +253,7 @@ function detectForeshortening(
 }
 
 function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExercise): { side: Side; features: Feature[]; foreshortened: boolean } {
-  if (profile.mode === 'hold' && profile.variant === 'balance') {
+  if (profile.primitive === 'balance-hold') {
     return { ...extractBalance(poses, profile), foreshortened: false };
   }
   const reliability = (side: Side) => mean(poses.frames.map(frame =>
@@ -352,7 +261,10 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
   // Fix the side for the whole session so left/right switching cannot manufacture a cycle.
   const side = reliability('left') >= reliability('right') ? 'left' : 'right';
   const names = namesFor(side, profile.parts);
-  const foreshortening = detectForeshortening(poses, side, names, exercise);
+  const foreshorteningMode = profile.primitive === 'joint-cycle' ? profile.foreshortening : undefined;
+  const foreshortening = foreshorteningMode
+    ? detectForeshortening(poses, side, names, foreshorteningMode)
+    : { enabled: false, refSpan: 0 };
   const angleHistory: number[] = [];
   const signalHistory: number[] = [];
   let lastValid = -Infinity;
@@ -466,7 +378,7 @@ function normalizeSignal(frames: Feature[]): void {
 
 function detectCycle(
   features: readonly Feature[],
-  profile: CycleProfile,
+  profile: JointCycleMotionConfig,
   preservePeak = false,
 ): { repetitions: MotionRepetition[]; discarded: number; interruptions: number } {
   const isExtended = (value: number) => profile.extendedAt === 'high'
@@ -546,7 +458,7 @@ function detectCycle(
           : clamp(1 - deviation(angles) / 25);
       repetitions.push(Object.freeze({
         startMs: start.timestampMs, bottomMs: extreme.timestampMs, endMs: frame.timestampMs,
-        minAngle, maxAngle, durationMs, rangeOfMotion: clamp((maxAngle - minAngle) / 80),
+        minAngle, maxAngle, durationMs, rangeOfMotion: clamp((maxAngle - minAngle) / profile.rangeScale),
         stability, confidence: mean(active.map(item => item.confidence)),
       }));
     } else { discarded++; }
@@ -556,7 +468,7 @@ function detectCycle(
   return { repetitions, discarded, interruptions };
 }
 
-function detectPlankHolds(features: readonly Feature[], profile: PlankHoldProfile): { repetitions: MotionRepetition[]; holds: MotionHold[]; discarded: number; interruptions: number } {
+function detectPlankHolds(features: readonly Feature[], profile: AlignmentHoldMotionConfig): { repetitions: MotionRepetition[]; holds: MotionHold[]; discarded: number; interruptions: number } {
   const acceptable = (frame: Feature) => frame.angle !== null
     && Math.abs(180 - frame.angle) <= profile.toleranceDeg
     && (frame.slope ?? 1) <= profile.maxSlope;
@@ -598,7 +510,7 @@ function detectPlankHolds(features: readonly Feature[], profile: PlankHoldProfil
   return { repetitions, holds, discarded, interruptions };
 }
 
-function detectBalanceHolds(features: readonly Feature[], profile: BalanceHoldProfile): { repetitions: MotionRepetition[]; holds: MotionHold[]; discarded: number; interruptions: number } {
+function detectBalanceHolds(features: readonly Feature[], profile: BalanceHoldMotionConfig): { repetitions: MotionRepetition[]; holds: MotionHold[]; discarded: number; interruptions: number } {
   const acceptable = (frame: Feature) => frame.angle !== null
     && frame.upright
     && frame.torsoInclination !== null
@@ -647,7 +559,7 @@ function detectBalanceHolds(features: readonly Feature[], profile: BalanceHoldPr
   return { repetitions, holds, discarded, interruptions };
 }
 
-function detectReachHolds(features: readonly Feature[], profile: ReachProfile): { repetitions: MotionRepetition[]; holds: MotionHold[]; discarded: number; interruptions: number } {
+function detectReachHolds(features: readonly Feature[], profile: ReachHoldMotionConfig): { repetitions: MotionRepetition[]; holds: MotionHold[]; discarded: number; interruptions: number } {
   const acceptable = (frame: Feature) => frame.angle !== null
     && frame.kneeAngle !== null
     && frame.signal !== null
@@ -702,7 +614,7 @@ function detectReachHolds(features: readonly Feature[], profile: ReachProfile): 
   return { repetitions, holds, discarded, interruptions };
 }
 
-function detectOscillation(features: readonly Feature[], profile: OscillationProfile): { repetitions: MotionRepetition[]; discarded: number; interruptions: number } {
+function detectOscillation(features: readonly Feature[], profile: VerticalOscillationMotionConfig): { repetitions: MotionRepetition[]; discarded: number; interruptions: number } {
   const samples = features.filter(frame => frame.signal !== null && frame.signal !== undefined);
   if (samples.length < 8) return { repetitions: [], discarded: 0, interruptions: 0 };
   const values = samples.map(frame => frame.signal!);
@@ -782,7 +694,11 @@ export class JointMotionPlugin extends Service implements FitnessMotion {
       || !request.sessionId.trim() || request.sessionId.length > 128 || !poses.frames.length) {
       throw new FitnessError('INVALID_WORKOUT', '动作分析请求缺少有效目标次数、会话标识或骨架帧');
     }
-    const baseProfile = PROFILES[request.exercise];
+    const rule = getMotionRule(request.exercise);
+    if (!rule) {
+      throw new FitnessError('UNSUPPORTED_EXERCISE', `动作分析暂不支持：${request.exercise}`);
+    }
+    const baseProfile = rule.motion as Profile;
     const extracted = extract(poses, baseProfile, request.exercise);
     const features = Object.freeze(extracted.features.map(frame => Object.freeze({
       frameIndex: frame.frameIndex,
@@ -798,7 +714,7 @@ export class JointMotionPlugin extends Service implements FitnessMotion {
     const detected: Detected = profile.mode === 'cycle'
       ? detectCycle(extracted.features, profile, extracted.foreshortened)
       : profile.mode === 'hold'
-        ? (profile.variant === 'plank' ? detectPlankHolds(extracted.features, profile) : detectBalanceHolds(extracted.features, profile))
+        ? (profile.primitive === 'alignment-hold' ? detectPlankHolds(extracted.features, profile) : detectBalanceHolds(extracted.features, profile))
         : profile.mode === 'reach'
           ? detectReachHolds(extracted.features, profile)
           : detectOscillation(extracted.features, profile);

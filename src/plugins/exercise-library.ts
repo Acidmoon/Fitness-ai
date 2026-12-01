@@ -2,8 +2,8 @@ import { Service, type Context } from 'cordis';
 import rawExercises from '../data/free-exercise-db/exercises.json' with { type: 'json' };
 import rawTranslationsZh from '../data/free-exercise-db/zh-cn.json' with { type: 'json' };
 import rawManifest from '../data/free-exercise-db/manifest.json' with { type: 'json' };
-import { FitnessError, type DimensionKey } from '../contracts.ts';
-import type { MotionMeasurementMode, SupportedExercise } from '../vision-contracts.ts';
+import { FitnessError } from '../contracts.ts';
+import { getMotionRuleByCatalogId } from '../motion-rules.ts';
 import {
   EXERCISE_CATEGORIES, EXERCISE_CATEGORY_LABELS,
   EXERCISE_EQUIPMENT, EXERCISE_EQUIPMENT_LABELS,
@@ -45,68 +45,6 @@ const ALIASES: Readonly<Record<string, readonly string[]>> = {
   Superman: ['超人式', '超人式背伸展'],
 };
 
-interface TechniqueProfile {
-  readonly measurementMode: MotionMeasurementMode;
-  readonly targetUnit: 'repetitions' | 'seconds';
-  readonly weights: Readonly<Record<DimensionKey, number>>;
-  readonly tempo: { readonly minMs: number; readonly maxMs: number };
-}
-
-/** Uncalibrated demo weights; holds, reaches, and jumps use their own tempo windows. */
-const TECHNIQUE: Readonly<Record<SupportedExercise, TechniqueProfile>> = Object.freeze({
-  squat: {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 5_000 },
-  },
-  'push-up': {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 5_000 },
-  },
-  crunch: {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 1_500, maxMs: 4_000 },
-  },
-  'sit-up': {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 5_000 },
-  },
-  plank: {
-    measurementMode: 'hold', targetUnit: 'seconds',
-    weights: { completion: 20, rangeOfMotion: 20, stability: 30, tempo: 30 },
-    tempo: { minMs: 20_000, maxMs: 600_000 },
-  },
-  'jump-rope': {
-    measurementMode: 'oscillation', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 25, stability: 30, tempo: 25 },
-    tempo: { minMs: 400, maxMs: 1_200 },
-  },
-  'sit-and-reach': {
-    measurementMode: 'reach', targetUnit: 'repetitions',
-    weights: { completion: 15, rangeOfMotion: 45, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 15_000 },
-  },
-  balance: {
-    measurementMode: 'hold', targetUnit: 'seconds',
-    weights: { completion: 25, rangeOfMotion: 20, stability: 35, tempo: 20 },
-    tempo: { minMs: 10_000, maxMs: 300_000 },
-  },
-});
-
-const MOTION_EXERCISE_BY_ID: Readonly<Record<string, SupportedExercise>> = Object.freeze({
-  Bodyweight_Squat: 'squat',
-  Pushups: 'push-up',
-  Crunches: 'crunch',
-  'Sit-Up': 'sit-up',
-  Plank: 'plank',
-  Rope_Jumping: 'jump-rope',
-  Sit_And_Reach: 'sit-and-reach',
-  Single_Leg_Balance: 'balance',
-});
-
 const COMPLETION: CompletionStandard = Object.freeze({
   id: 'personal-goal-completion', version: '1.0.0', kind: 'goal-completion', origin: 'project',
   units: GOAL_UNITS, targetSource: 'caller', formula: '100 * min(observed / target, 1)',
@@ -115,19 +53,23 @@ const COMPLETION: CompletionStandard = Object.freeze({
 Object.freeze(GOAL_UNITS);
 
 function technique(id: string): ExerciseStandard['technique'] {
-  const exercise = MOTION_EXERCISE_BY_ID[id];
-  if (!exercise) return Object.freeze({ status: 'unavailable', reason: 'no-calibrated-policy' });
-  const profile = TECHNIQUE[exercise];
+  const rule = getMotionRuleByCatalogId(id);
+  if (!rule) return Object.freeze({ status: 'unavailable', reason: 'no-calibrated-policy' });
   const standard: HeuristicTechniqueStandard = {
     status: 'heuristic', origin: 'project', validation: 'uncalibrated',
-    policy: Object.freeze({ id: `demo-${exercise}-score`, version: '0.1.0', kind: 'heuristic' }),
-    observationSchema: 'workout@1.0', motionExercise: exercise,
-    measurementMode: profile.measurementMode, targetUnit: profile.targetUnit,
-    minConfidence: 0.6,
-    weights: Object.freeze({ ...profile.weights }),
-    tempo: Object.freeze({ ...profile.tempo }),
+    policy: Object.freeze({ id: `demo-${rule.exercise}-score`, version: rule.scoring.policyVersion, kind: 'heuristic' }),
+    observationSchema: 'workout@1.0', motionExercise: rule.exercise,
+    measurementMode: rule.motion.mode, targetUnit: rule.scoring.targetUnit,
+    minConfidence: rule.scoring.minConfidence,
+    weights: rule.scoring.weights,
+    tempo: rule.scoring.tempo,
   };
   return Object.freeze(standard);
+}
+
+function capabilitiesFor(id: string) {
+  const status = technique(id).status;
+  return Object.freeze({ goalScoring: true as const, techniqueScoring: status, poseAnalysis: status });
 }
 
 /** Project-defined campus fitness-test entries with no exact match in free-exercise-db. */
@@ -171,7 +113,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Sit_And_Reach',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'heuristic' as const, poseAnalysis: 'heuristic' as const }),
+      capabilities: capabilitiesFor('Sit_And_Reach'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -211,7 +153,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Single_Leg_Balance',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'heuristic' as const, poseAnalysis: 'heuristic' as const }),
+      capabilities: capabilitiesFor('Single_Leg_Balance'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -251,7 +193,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Knee_Pushups',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'unavailable' as const, poseAnalysis: 'unavailable' as const }),
+      capabilities: capabilitiesFor('Knee_Pushups'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -291,7 +233,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Jumping_Jacks',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'unavailable' as const, poseAnalysis: 'unavailable' as const }),
+      capabilities: capabilitiesFor('Jumping_Jacks'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -329,7 +271,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/High_Knees',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'unavailable' as const, poseAnalysis: 'unavailable' as const }),
+      capabilities: capabilitiesFor('High_Knees'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -367,7 +309,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Butt_Kicks',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'unavailable' as const, poseAnalysis: 'unavailable' as const }),
+      capabilities: capabilitiesFor('Butt_Kicks'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -405,7 +347,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Wall_Sit',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'unavailable' as const, poseAnalysis: 'unavailable' as const }),
+      capabilities: capabilitiesFor('Wall_Sit'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -443,7 +385,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Lying_Leg_Raise',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'unavailable' as const, poseAnalysis: 'unavailable' as const }),
+      capabilities: capabilitiesFor('Lying_Leg_Raise'),
     }),
   ]);
 }
