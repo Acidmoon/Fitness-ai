@@ -103,7 +103,7 @@ test('unsupported exercises are rejected by the scoring provider', async () => {
   const ctx = createRuntime();
   try {
     await mountPlugins(ctx, assessmentPlugins);
-    assert.throws(() => ctx.fitnessAssessment.evaluate(session({ exercise: 'jumping-jack' })), hasCode('UNSUPPORTED_EXERCISE'));
+    assert.throws(() => ctx.fitnessAssessment.evaluate(session({ exercise: 'unlisted-exercise' })), hasCode('UNSUPPORTED_EXERCISE'));
   } finally {
     await ctx.fiber.dispose();
   }

@@ -5,20 +5,20 @@
   "retrievedOn": "2026-10-16",
   "license": "Unlicense",
   "dataFile": "dist/exercises.json",
-  "sha256": "5bb747e3fc658f095a60dcbf6d53c96627acdcc6ffb6fffde86f7e26995d40bf",
-  "exerciseCount": 876,
+  "sha256": "686e2200fe6bb461f0b608cf22cfa6a4f34f40ae026be7b43cb3fe634421b6b0",
+  "exerciseCount": 159,
   "upstream": "https://github.com/wrkout/exercises.json",
   "authority": "community-catalog",
   "includesMediaFiles": false,
   "includesQualityAnnotations": false,
   "mediaRights": "unverified",
   "categoryCounts": {
-    "cardio": 14,
-    "olympic weightlifting": 35,
-    "plyometrics": 61,
-    "powerlifting": 38,
-    "strength": 584,
-    "stretching": 123,
-    "strongman": 21
+    "cardio": 2,
+    "olympic weightlifting": 0,
+    "plyometrics": 19,
+    "powerlifting": 0,
+    "strength": 55,
+    "stretching": 83,
+    "strongman": 0
   }
 }
