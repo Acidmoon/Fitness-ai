@@ -259,6 +259,459 @@
         "stability": "单脚站立平衡稳定性偏低；晃动幅度较大，可注视前方固定点并微收核心保持静止。",
         "tempoStyle": "hold"
       }
+    },
+    {
+      "exercise": "knee-push-up",
+      "catalogId": "Knee_Pushups",
+      "nameZh": "跪姿俯卧撑",
+      "aliases": ["knee-push-up", "跪姿俯卧撑"],
+      "standardRef": "国民体质测定标准（2023年修订）女性上肢力量动作规范参考（未标定二维规则）",
+      "recommendedView": "side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "joint-cycle",
+        "parts": ["shoulder", "elbow", "wrist", "hip", "knee"],
+        "measure": "elbow",
+        "extendedAt": "high",
+        "threshold": 155,
+        "enterDelta": 10,
+        "minRange": 30,
+        "rangeScale": 80,
+        "stability": "kneeAlignment"
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 40, "stability": 25, "tempo": 15 },
+        "tempo": { "minMs": 1800, "maxMs": 5000 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "动作幅度", "stability": "稳定性", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "跪姿俯卧撑下放幅度偏浅；请在可控范围内适当加深屈肘深度，并保持侧面全身入镜。",
+        "stability": "稳定性指标偏低；收紧核心保持肩、髋、膝在一条直线上，避免塌腰或翘臀。",
+        "tempoStyle": "cycle"
+      }
+    },
+    {
+      "exercise": "pull-up",
+      "catalogId": "Pullups",
+      "nameZh": "引体向上",
+      "aliases": ["pull-up", "pullup", "引体向上"],
+      "standardRef": "国家学生体质健康标准（2014年修订）男生引体向上动作规范参考（未标定二维规则）",
+      "recommendedView": "front-or-oblique",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "pull-cycle",
+        "bilateralParts": ["nose", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip"],
+        "extendedAngleDeg": 150,
+        "enterDelta": 12,
+        "minRange": 45,
+        "rangeScale": 90,
+        "maxPeakElbowDeg": 105,
+        "headMarginRatio": 0.35
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 40, "stability": 25, "tempo": 15 },
+        "tempo": { "minMs": 1500, "maxMs": 6000 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "上拉幅度", "stability": "身体防摆稳定性", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "引体向上拉升幅度不足；上拉时尽量让下巴过杠，下放时双臂充分伸直还原。",
+        "stability": "身体摆动幅度较大；请收紧核心控制下放速度，避免借力荡秋千。",
+        "tempoStyle": "cycle"
+      }
+    },
+    {
+      "exercise": "side-plank",
+      "catalogId": "Side_Bridge",
+      "nameZh": "侧平板支撑",
+      "aliases": ["side-plank", "侧平板支撑", "侧桥支撑"],
+      "standardRef": "高校核心侧链静态稳定训练规范（未标定二维规则）",
+      "recommendedView": "front-or-side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "hold",
+        "primitive": "alignment-hold",
+        "parts": ["shoulder", "hip", "knee", "ankle"],
+        "toleranceDeg": 25,
+        "maxSlope": 0.6,
+        "minHoldMs": 3000
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "seconds",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 25, "stability": 30, "tempo": 25 },
+        "tempo": { "minMs": 15000, "maxMs": 300000 },
+        "dimensionLabels": { "completion": "支撑时长完成度", "rangeOfMotion": "侧身直线度", "stability": "稳定性", "tempo": "单次持续时长" }
+      },
+      "advice": {
+        "range": "侧平板直线度偏低；请主动顶起髋部，保持肩、髋、踝在一条斜直线上，避免塌髋。",
+        "stability": "侧平板支撑稳定性偏低；收紧侧腹核心与臀部，保持匀速呼吸减少晃动。",
+        "tempoStyle": "hold"
+      }
+    },
+    {
+      "exercise": "jumping-jack",
+      "catalogId": "Jumping_Jacks",
+      "nameZh": "开合跳",
+      "aliases": ["jumping-jack", "开合跳"],
+      "standardRef": "校园热身与心肺激活通用规范（未标定二维规则）",
+      "recommendedView": "front",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "spread-cycle",
+        "bilateralParts": ["left_shoulder", "right_shoulder", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_ankle", "right_ankle"],
+        "closedThreshold": 35,
+        "openThreshold": 60,
+        "minRange": 35,
+        "rangeScale": 75
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 30, "stability": 25, "tempo": 25 },
+        "tempo": { "minMs": 500, "maxMs": 1800 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "开合幅度", "stability": "左右对称与稳定", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "开合跳伸展幅度偏小；跳开时双臂充分举过头顶、双脚清晰向两侧打开，落地后再完整并拢。",
+        "stability": "开合跳对称性或稳定度偏低；请面对镜头保持左右手脚同步开合、躯干竖直。",
+        "tempoStyle": "oscillation"
+      }
+    },
+    {
+      "exercise": "high-knees",
+      "catalogId": "High_Knees",
+      "nameZh": "原地高抬腿",
+      "aliases": ["high-knees", "高抬腿", "原地高抬腿"],
+      "standardRef": "校园热身与有氧心肺激活通用规范（未标定二维规则）",
+      "recommendedView": "front-or-oblique",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "oscillation",
+        "primitive": "alternating-lift",
+        "bilateralParts": ["left_shoulder", "right_shoulder", "left_hip", "right_hip", "left_knee", "right_knee"],
+        "minPeak": 0.35,
+        "minIntervalMs": 220,
+        "targetPeak": 0.85
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 30, "stability": 25, "tempo": 25 },
+        "tempo": { "minMs": 250, "maxMs": 1000 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "抬膝高度", "stability": "节奏与躯干稳定", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "高抬腿提膝高度偏低；请主动发力将大腿抬至接近水平或髋部高度。",
+        "stability": "高抬腿节奏波动或上身晃动较大；保持上身直立微收核心，建立均匀步频。",
+        "tempoStyle": "oscillation"
+      }
+    },
+    {
+      "exercise": "butt-kicks",
+      "catalogId": "Butt_Kicks",
+      "nameZh": "后踢腿跑",
+      "aliases": ["butt-kicks", "后踢腿", "后踢腿跑"],
+      "standardRef": "校园跑前动态热身通用规范（未标定二维规则）",
+      "recommendedView": "side-or-oblique",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "oscillation",
+        "primitive": "alternating-flex",
+        "bilateralParts": ["left_shoulder", "right_shoulder", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"],
+        "minPeak": 55,
+        "minIntervalMs": 220,
+        "targetPeak": 105
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 30, "stability": 25, "tempo": 25 },
+        "tempo": { "minMs": 250, "maxMs": 1000 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "后踢屈膝幅度", "stability": "节奏与躯干稳定", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "后踢腿屈膝幅度偏小；向后摆腿时让脚跟更主动地靠近臀部，并保持侧向全身入镜。",
+        "stability": "后踢腿节奏或躯干控制偏弱；保持核心稳定、前脚掌轻快交替着地。",
+        "tempoStyle": "oscillation"
+      }
+    },
+    {
+      "exercise": "arm-circles",
+      "catalogId": "Arm_Circles",
+      "nameZh": "手臂绕环",
+      "aliases": ["arm-circles", "手臂绕环"],
+      "standardRef": "校园课前肩关节热身通用规范（未标定二维规则）",
+      "recommendedView": "front",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "oscillation",
+        "primitive": "arm-oscillation",
+        "bilateralParts": ["left_shoulder", "right_shoulder", "left_wrist", "right_wrist", "left_hip", "right_hip"],
+        "minAmplitude": 0.35,
+        "minIntervalMs": 400,
+        "targetAmplitude": 0.9
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 30, "stability": 30, "tempo": 20 },
+        "tempo": { "minMs": 500, "maxMs": 2500 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "绕环幅度", "stability": "双臂对称与节拍", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "手臂绕环幅度偏小；请在肩部舒适范围内适当放大画圆轨迹，保持双臂伸展。",
+        "stability": "双臂绕环对称性或节拍不够均匀；放慢速度保持左右手臂同步画圆。",
+        "tempoStyle": "oscillation"
+      }
+    },
+    {
+      "exercise": "lunge",
+      "catalogId": "Bodyweight_Walking_Lunge",
+      "nameZh": "弓步蹲",
+      "aliases": ["lunge", "弓步蹲", "箭步蹲"],
+      "standardRef": "高校下肢体能与动态热身规范（未标定二维规则）",
+      "recommendedView": "side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "joint-cycle",
+        "parts": ["shoulder", "hip", "knee", "ankle"],
+        "measure": "knee",
+        "extendedAt": "high",
+        "threshold": 155,
+        "enterDelta": 10,
+        "minRange": 35,
+        "rangeScale": 80,
+        "stability": "torso"
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 40, "stability": 25, "tempo": 15 },
+        "tempo": { "minMs": 1800, "maxMs": 5000 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "下蹲深度", "stability": "躯干稳定性", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "弓步蹲下蹲幅度偏浅；迈步后平稳垂直下蹲至前腿大腿接近水平再蹬起还原。",
+        "stability": "弓步蹲躯干晃动偏大；保持上身直立、核心收紧，避免过度前倾。",
+        "tempoStyle": "cycle"
+      }
+    },
+    {
+      "exercise": "mountain-climber",
+      "catalogId": "Mountain_Climbers",
+      "nameZh": "登山跑",
+      "aliases": ["mountain-climber", "登山跑"],
+      "standardRef": "高校核心与心肺自重训练规范（未标定二维规则）",
+      "recommendedView": "side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "oscillation",
+        "primitive": "alternating-hip-flex",
+        "bilateralParts": ["left_shoulder", "right_shoulder", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"],
+        "minPeak": 45,
+        "minIntervalMs": 220,
+        "targetPeak": 90,
+        "maxSlope": 0.65
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 30, "stability": 25, "tempo": 25 },
+        "tempo": { "minMs": 250, "maxMs": 1200 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "提膝收腹幅度", "stability": "俯撑与节拍稳定", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "登山跑提膝幅度偏小；收腿时尽量将膝盖向胸部方向拉近。",
+        "stability": "登山跑俯撑姿态波动较大；收紧核心稳定骨盆，避免臀部明显上下弹跳。",
+        "tempoStyle": "oscillation"
+      }
+    },
+    {
+      "exercise": "glute-bridge",
+      "catalogId": "Butt_Lift_Bridge",
+      "nameZh": "徒手臀桥",
+      "aliases": ["glute-bridge", "臀桥", "徒手臀桥"],
+      "standardRef": "高校臀腿与后链自重训练规范（未标定二维规则）",
+      "recommendedView": "side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "joint-cycle",
+        "parts": ["shoulder", "hip", "knee", "ankle"],
+        "measure": "hip",
+        "extendedAt": "low",
+        "threshold": 135,
+        "enterDelta": 8,
+        "minRange": 25,
+        "rangeScale": 55,
+        "stability": "lift"
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 40, "stability": 25, "tempo": 15 },
+        "tempo": { "minMs": 1800, "maxMs": 5000 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "顶髋幅度", "stability": "控制稳定性", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "臀桥顶髋幅度偏小；仰卧屈膝发力夹臀上顶，使肩、髋、膝在最高点接近成一条直线。",
+        "stability": "臀桥动作控制稳定性偏低；请匀速顶起与下放，避免腰椎过度反弓借力。",
+        "tempoStyle": "cycle"
+      }
+    },
+    {
+      "exercise": "leg-raise",
+      "catalogId": "Lying_Leg_Raise",
+      "nameZh": "地面仰卧举腿",
+      "aliases": ["leg-raise", "仰卧举腿"],
+      "standardRef": "高校下腹核心自重训练规范（未标定二维规则）",
+      "recommendedView": "side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "joint-cycle",
+        "parts": ["shoulder", "hip", "knee", "ankle"],
+        "measure": "hipAnkle",
+        "extendedAt": "high",
+        "threshold": 155,
+        "enterDelta": 10,
+        "minRange": 35,
+        "rangeScale": 75,
+        "stability": "kneeExtension"
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 40, "stability": 25, "tempo": 15 },
+        "tempo": { "minMs": 1800, "maxMs": 5500 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "举腿幅度", "stability": "直腿控制度", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "仰卧举腿幅度偏小；核心发力将双腿抬升至接近垂直地面后再缓慢下放还原。",
+        "stability": "举腿过程膝盖弯曲较多；请尽量保持双膝伸直，下背部贴稳垫面。",
+        "tempoStyle": "cycle"
+      }
+    },
+    {
+      "exercise": "wall-sit",
+      "catalogId": "Wall_Sit",
+      "nameZh": "靠墙静蹲",
+      "aliases": ["wall-sit", "靠墙静蹲"],
+      "standardRef": "高校下肢静力耐力与膝关节康复规范（未标定二维规则）",
+      "recommendedView": "side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "hold",
+        "primitive": "angle-hold",
+        "parts": ["shoulder", "hip", "knee", "ankle"],
+        "measure": "knee",
+        "minAngleDeg": 70,
+        "maxAngleDeg": 120,
+        "idealAngleDeg": 90,
+        "maxTorsoTiltDeg": 20,
+        "minHoldMs": 3000
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "seconds",
+        "minConfidence": 0.6,
+        "weights": { "completion": 25, "rangeOfMotion": 25, "stability": 30, "tempo": 20 },
+        "tempo": { "minMs": 15000, "maxMs": 300000 },
+        "dimensionLabels": { "completion": "静蹲时长完成度", "rangeOfMotion": "屈膝姿态标准度", "stability": "静态稳定性", "tempo": "单次持续时长" }
+      },
+      "advice": {
+        "range": "靠墙静蹲姿态标准度偏低；背部贴稳墙面，将屈膝角度控制在接近九十度。",
+        "stability": "靠墙静蹲稳定性偏低；保持重心稳定和呼吸顺畅，避免上下起伏。",
+        "tempoStyle": "hold"
+      }
+    },
+    {
+      "exercise": "jump-squat",
+      "catalogId": "Freehand_Jump_Squat",
+      "nameZh": "徒手深蹲跳",
+      "aliases": ["jump-squat", "深蹲跳", "徒手深蹲跳"],
+      "standardRef": "高校下肢爆发力自重训练规范（未标定二维规则）",
+      "recommendedView": "side-or-front",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "joint-cycle",
+        "parts": ["shoulder", "hip", "knee", "ankle"],
+        "measure": "knee",
+        "extendedAt": "high",
+        "threshold": 155,
+        "enterDelta": 10,
+        "minRange": 35,
+        "rangeScale": 80,
+        "stability": "torso",
+        "foreshortening": "squat"
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 35, "stability": 25, "tempo": 20 },
+        "tempo": { "minMs": 800, "maxMs": 3500 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "下蹲蓄力幅度", "stability": "落地躯干稳定", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "深蹲跳下蹲蓄力幅度偏浅；起跳前充分屈膝缓冲，落地顺势屈膝卸力。",
+        "stability": "深蹲跳落地躯干稳定性偏低；收紧核心控制落地姿态，避免膝盖内扣或上身猛晃。",
+        "tempoStyle": "cycle"
+      }
+    },
+    {
+      "exercise": "superman",
+      "catalogId": "Superman",
+      "nameZh": "超人式背伸展",
+      "aliases": ["超人式", "超人式背伸展"],
+      "standardRef": "高校背部与后链自重训练规范（未标定二维规则）",
+      "recommendedView": "side",
+      "motion": {
+        "policyVersion": "0.1.0",
+        "mode": "cycle",
+        "primitive": "joint-cycle",
+        "parts": ["shoulder", "hip", "knee", "ankle"],
+        "measure": "backArch",
+        "extendedAt": "high",
+        "threshold": 168,
+        "enterDelta": 6,
+        "minRange": 14,
+        "rangeScale": 35,
+        "stability": "lift"
+      },
+      "scoring": {
+        "policyVersion": "0.1.0",
+        "targetUnit": "repetitions",
+        "minConfidence": 0.6,
+        "weights": { "completion": 20, "rangeOfMotion": 40, "stability": 25, "tempo": 15 },
+        "tempo": { "minMs": 1800, "maxMs": 5500 },
+        "dimensionLabels": { "completion": "可评估次数完成度", "rangeOfMotion": "背伸展幅度", "stability": "控制稳定性", "tempo": "节奏" }
+      },
+      "advice": {
+        "range": "超人式背伸展幅度偏小；俯卧发力同步抬起胸口与双腿，在顶点稍作停顿后还原。",
+        "stability": "背伸展控制稳定性偏低；避免快速猛甩腰背，保持匀速抬起与缓慢下放。",
+        "tempoStyle": "cycle"
+      }
     }
   ]
 }

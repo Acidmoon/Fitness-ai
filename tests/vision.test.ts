@@ -5,10 +5,17 @@ import { parsePoseSequence } from '../src/pose-validation.ts';
 import { JointMotionPlugin, jointAngle } from '../src/plugins/joint-motion.ts';
 import { createRuntime } from '../src/runtime.ts';
 import {
-  CYCLE, balanceSeries, crunchSeries, frontSquatSeries, jumpSeries, makeFrames, makePoses,
-  obliquePushUpSeries, plankSeries, sitAndReachSeries,
+  CYCLE, armCirclesSeries, balanceSeries, buttKicksSeries, crunchSeries, frontSquatSeries,
+  highKneesSeries, jumpSeries, jumpingJackSeries, makeFrames, makePoses, mountainClimberSeries,
+  obliquePushUpSeries, plankSeries, pullUpSeries, sideAngleSeries, sitAndReachSeries, wallSitSeries,
 } from './vision-fixtures.ts';
-import type { Keypoint, SupportedExercise } from '../src/vision-contracts.ts';
+import { AssessmentPlugin } from '../src/plugins/assessment.ts';
+import { ExerciseLibraryPlugin } from '../src/plugins/exercise-library.ts';
+import { RuleAdvicePlugin } from '../src/plugins/rule-advice.ts';
+import { RuleScoringPlugin } from '../src/plugins/rule-scoring.ts';
+import { WorkoutInputPlugin } from '../src/plugins/workout-input.ts';
+import { mountPlugins } from '../src/runtime.ts';
+import { SUPPORTED_EXERCISES, type Keypoint, type SupportedExercise } from '../src/vision-contracts.ts';
 
 for (const exercise of ['squat', 'push-up'] as SupportedExercise[]) {
   test(`${exercise} converts one complete cycle to bounded scoring metrics`, async () => {
@@ -328,6 +335,101 @@ test('front-view squats and oblique push-ups compensate for 2D foreshortening wi
       { exercise: 'squat', sessionId: 'static-standing', targetRepetitions: 1 },
     );
     assert.equal(staticStanding.repetitions.length, 0);
+  } finally { await ctx.fiber.dispose(); }
+});
+
+test('pull-up counts bilateral pull cycles, penalizes swing, and rejects half pulls', async () => {
+  const ctx = createRuntime();
+  try {
+    await ctx.plugin(JointMotionPlugin);
+    const clean = ctx.fitnessMotion.analyze(makeFrames(pullUpSeries(), 150, { bilateral: true }), {
+      exercise: 'pull-up', sessionId: 'pullup-clean', targetRepetitions: 1,
+    });
+    assert.equal(clean.repetitions.length, 1);
+    assert.ok(clean.repetitions[0]!.rangeOfMotion > 0.7);
+    assert.ok(clean.repetitions[0]!.stability > 0.9);
+
+    const swinging = ctx.fitnessMotion.analyze(makeFrames(pullUpSeries(undefined, 70), 150, { bilateral: true }), {
+      exercise: 'pull-up', sessionId: 'pullup-swing', targetRepetitions: 1,
+    });
+    assert.equal(swinging.repetitions.length, 1);
+    assert.ok(swinging.repetitions[0]!.stability < clean.repetitions[0]!.stability);
+
+    const shallow = ctx.fitnessMotion.analyze(
+      makeFrames(pullUpSeries([0, 0, 0.1, 0.2, 0.25, 0.2, 0.1, 0, 0]), 150, { bilateral: true }),
+      { exercise: 'pull-up', sessionId: 'pullup-shallow', targetRepetitions: 1 },
+    );
+    assert.equal(shallow.repetitions.length, 0);
+  } finally { await ctx.fiber.dispose(); }
+});
+
+test('jumping-jack, high-knees, butt-kicks, mountain-climber, and arm-circles detect campus warmup and cardio cycles', async () => {
+  const ctx = createRuntime();
+  try {
+    await ctx.plugin(JointMotionPlugin);
+    const jack = ctx.fitnessMotion.analyze(makeFrames(jumpingJackSeries(), 100, { bilateral: true }), {
+      exercise: 'jumping-jack', sessionId: 'jack-1', targetRepetitions: 1,
+    });
+    assert.equal(jack.repetitions.length, 1);
+    assert.ok(jack.repetitions[0]!.rangeOfMotion > 0.7);
+
+    const highKnees = ctx.fitnessMotion.analyze(makeFrames(highKneesSeries(4), 80, { bilateral: true }), {
+      exercise: 'high-knees', sessionId: 'hk-1', targetRepetitions: 4,
+    });
+    assert.equal(highKnees.repetitions.length, 4);
+
+    const buttKicks = ctx.fitnessMotion.analyze(makeFrames(buttKicksSeries(4), 80, { bilateral: true }), {
+      exercise: 'butt-kicks', sessionId: 'bk-1', targetRepetitions: 4,
+    });
+    assert.equal(buttKicks.repetitions.length, 4);
+
+    const climbers = ctx.fitnessMotion.analyze(makeFrames(mountainClimberSeries(4), 80, { bilateral: true }), {
+      exercise: 'mountain-climber', sessionId: 'mc-1', targetRepetitions: 4,
+    });
+    assert.equal(climbers.repetitions.length, 4);
+
+    const circles = ctx.fitnessMotion.analyze(makeFrames(armCirclesSeries(3), 100, { bilateral: true }), {
+      exercise: 'arm-circles', sessionId: 'ac-1', targetRepetitions: 2,
+    });
+    assert.ok(circles.repetitions.length >= 2);
+  } finally { await ctx.fiber.dispose(); }
+});
+
+test('wall-sit, side-plank, knee-push-up, lunge, jump-squat, glute-bridge, leg-raise, and superman analyze and score end-to-end', async () => {
+  const ctx = createRuntime();
+  try {
+    await mountPlugins(ctx, [
+      JointMotionPlugin, ExerciseLibraryPlugin, WorkoutInputPlugin, RuleScoringPlugin, RuleAdvicePlugin, AssessmentPlugin,
+    ]);
+    assert.equal(SUPPORTED_EXERCISES.length, 22);
+
+    const wallSit = ctx.fitnessMotion.analyze(makeFrames(wallSitSeries(45, 92, 3)), {
+      exercise: 'wall-sit', sessionId: 'ws-1', targetRepetitions: 15,
+    });
+    assert.equal(wallSit.holds?.length, 1);
+    assert.ok(wallSit.repetitions[0]!.durationMs >= 4000);
+    assert.equal(ctx.fitnessMotion.analyze(makeFrames(wallSitSeries(45, 165, 3)), {
+      exercise: 'wall-sit', sessionId: 'ws-standing', targetRepetitions: 15,
+    }).repetitions.length, 0);
+
+    const cases: readonly { exercise: SupportedExercise; poses: ReturnType<typeof makeFrames>; target: number }[] = [
+      { exercise: 'side-plank', poses: makeFrames(plankSeries(45, 0)), target: 15 },
+      { exercise: 'knee-push-up', poses: makeFrames(sideAngleSeries(CYCLE, 'knee-push-up')), target: 1 },
+      { exercise: 'lunge', poses: makePoses(CYCLE, 'squat'), target: 1 },
+      { exercise: 'jump-squat', poses: makePoses(CYCLE, 'squat'), target: 1 },
+      { exercise: 'glute-bridge', poses: makeFrames(sideAngleSeries([120, 120, 125, 145, 165, 175, 175, 160, 140, 125, 120], 'glute-bridge')), target: 1 },
+      { exercise: 'leg-raise', poses: makeFrames(sideAngleSeries([175, 175, 170, 145, 115, 95, 95, 120, 150, 170, 175], 'leg-raise')), target: 1 },
+      { exercise: 'superman', poses: makeFrames(sideAngleSeries([178, 178, 175, 162, 152, 145, 145, 155, 168, 176, 178], 'superman')), target: 1 },
+    ];
+    for (const item of cases) {
+      const motion = ctx.fitnessMotion.analyze(item.poses, {
+        exercise: item.exercise, sessionId: `e2e-${item.exercise}`, targetRepetitions: item.target,
+      });
+      assert.ok(motion.repetitions.length >= 1, `expected reps for ${item.exercise}`);
+      const assessed = ctx.fitnessAssessment.evaluate(motion.workout);
+      assert.ok(assessed.score.total > 0 && assessed.score.total <= 100, `invalid score for ${item.exercise}`);
+      assert.ok(assessed.advice.items.length >= 1, `expected advice for ${item.exercise}`);
+    }
   } finally { await ctx.fiber.dispose(); }
 });
 

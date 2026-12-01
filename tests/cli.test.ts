@@ -50,7 +50,7 @@ test('CLI lists all catalog records and exposes explicit technique availability'
   assert.equal(manifestBody.source.exerciseCount, 159);
   assert.equal(manifestBody.counts.exercises, 167);
   assert.equal(manifestBody.counts.projectDefined, 8);
-  assert.equal(manifestBody.counts.heuristicTechnique, 8);
+  assert.equal(manifestBody.counts.heuristicTechnique, 22);
   const list = run(['exercises', 'list', '--query', 'squat', '--limit', '2']);
   assert.equal(list.status, 0, list.stderr);
   assert.equal(JSON.parse(list.stdout).items.length, 2);

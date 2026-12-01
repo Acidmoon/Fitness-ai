@@ -213,3 +213,165 @@ export function obliquePushUpSeries(
     left_ankle: [160, 440],
   }));
 }
+
+/** Front-view pull-up: wrists planted high on bar, shoulders and nose rise as elbows bend. */
+export function pullUpSeries(
+  progress: readonly number[] = [0, 0, 0, 0.25, 0.6, 0.9, 1, 0.9, 0.55, 0.2, 0, 0, 0],
+  swayPx = 0,
+): Record<string, [number, number]>[] {
+  return progress.map((p, idx) => {
+    const shiftX = swayPx ? Math.sin(idx) * swayPx : 0;
+    const shoulderY = 380 - p * 165;
+    const elbowOut = p * 95;
+    const elbowY = 280 - p * 25;
+    const noseY = shoulderY - 55;
+    const hipY = shoulderY + 210;
+    return {
+      nose: [500 + shiftX, noseY],
+      left_wrist: [435, 180], right_wrist: [565, 180],
+      left_elbow: [435 - elbowOut + shiftX * 0.3, elbowY], right_elbow: [565 + elbowOut + shiftX * 0.3, elbowY],
+      left_shoulder: [440 + shiftX * 0.6, shoulderY], right_shoulder: [560 + shiftX * 0.6, shoulderY],
+      left_hip: [455 + shiftX, hipY], right_hip: [545 + shiftX, hipY],
+    };
+  });
+}
+
+/** Front-view jumping jack: 0 = feet together + arms down, 1 = feet wide + arms overhead. */
+export function jumpingJackSeries(
+  phases: readonly number[] = [0, 0, 0, 0.4, 0.85, 1, 0.85, 0.35, 0, 0, 0],
+): Record<string, [number, number]>[] {
+  return phases.map(p => ({
+    left_shoulder: [440, 300], right_shoulder: [560, 300],
+    left_wrist: [420 - p * 30, 500 - p * 360], right_wrist: [580 + p * 30, 500 - p * 360],
+    left_hip: [460, 520], right_hip: [540, 520],
+    left_ankle: [480 - p * 130, 820], right_ankle: [520 + p * 130, 820],
+  }));
+}
+
+/** Alternating high knees: each step lifts left or right knee toward hip height. */
+export function highKneesSeries(steps = 4, framesPerStep = 6, liftPx = 180): Record<string, [number, number]>[] {
+  const wave = [0, 0.45, 0.9, 1, 0.6, 0.1];
+  const out: Record<string, [number, number]>[] = [];
+  for (let step = 0; step < steps; step++) {
+    const leftActive = step % 2 === 0;
+    for (let f = 0; f < framesPerStep; f++) {
+      const w = wave[f % wave.length]!;
+      out.push({
+        left_shoulder: [450, 260], right_shoulder: [550, 260],
+        left_hip: [460, 480], right_hip: [540, 480],
+        left_knee: [460, 680 - (leftActive ? w * liftPx : 0)],
+        right_knee: [540, 680 - (!leftActive ? w * liftPx : 0)],
+      });
+    }
+  }
+  return out;
+}
+
+/** Alternating butt kicks: knees flex toward 75° (105° bend) alternatively. */
+export function buttKicksSeries(steps = 4, framesPerStep = 6, bendDeg = 100): Record<string, [number, number]>[] {
+  const wave = [0, 0.4, 0.85, 1, 0.55, 0.1];
+  const out: Record<string, [number, number]>[] = [];
+  for (let step = 0; step < steps; step++) {
+    const leftActive = step % 2 === 0;
+    for (let f = 0; f < framesPerStep; f++) {
+      const w = wave[f % wave.length]!;
+      const lRad = (180 - (leftActive ? w * bendDeg : 5)) * Math.PI / 180;
+      const rRad = (180 - (!leftActive ? w * bendDeg : 5)) * Math.PI / 180;
+      out.push({
+        left_shoulder: [480, 240], right_shoulder: [520, 240],
+        left_hip: [480, 460], right_hip: [520, 460],
+        left_knee: [480, 660], right_knee: [520, 660],
+        left_ankle: [480 + 180 * Math.sin(lRad), 660 - 180 * Math.cos(lRad)],
+        right_ankle: [520 + 180 * Math.sin(rRad), 660 - 180 * Math.cos(rRad)],
+      });
+    }
+  }
+  return out;
+}
+
+/** Mountain climber: horizontal plank posture with alternating hip flexion toward chest. */
+export function mountainClimberSeries(steps = 4, framesPerStep = 6, flexDeg = 85): Record<string, [number, number]>[] {
+  const wave = [0, 0.45, 0.9, 1, 0.55, 0.1];
+  const out: Record<string, [number, number]>[] = [];
+  for (let step = 0; step < steps; step++) {
+    const leftActive = step % 2 === 0;
+    for (let f = 0; f < framesPerStep; f++) {
+      const w = wave[f % wave.length]!;
+      const lAngle = (175 - (leftActive ? w * flexDeg : 5)) * Math.PI / 180;
+      const rAngle = (175 - (!leftActive ? w * flexDeg : 5)) * Math.PI / 180;
+      out.push({
+        left_shoulder: [300, 520], right_shoulder: [310, 520],
+        left_hip: [520, 520], right_hip: [530, 520],
+        left_knee: [520 - 170 * Math.cos(lAngle), 520 + 170 * Math.sin(lAngle)],
+        right_knee: [530 - 170 * Math.cos(rAngle), 520 + 170 * Math.sin(rAngle)],
+        left_ankle: [760, 560], right_ankle: [770, 560],
+      });
+    }
+  }
+  return out;
+}
+
+/** Front-view arm circles: both wrists oscillate smoothly above and below shoulder level. */
+export function armCirclesSeries(cycles = 3, perCycle = 10, radiusPx = 120): Record<string, [number, number]>[] {
+  const out: Record<string, [number, number]>[] = [];
+  for (let c = 0; c < cycles; c++) {
+    for (let f = 0; f < perCycle; f++) {
+      const theta = (f / perCycle) * Math.PI * 2;
+      const dy = Math.cos(theta) * radiusPx;
+      out.push({
+        left_shoulder: [440, 320], right_shoulder: [560, 320],
+        left_wrist: [320, 320 - dy], right_wrist: [680, 320 - dy],
+        left_hip: [460, 540], right_hip: [540, 540],
+      });
+    }
+  }
+  return out;
+}
+
+/** Side-view wall sit: upright torso with knee bent at `kneeAngleDeg` (90° ideal). */
+export function wallSitSeries(frames: number, kneeAngleDeg = 90, torsoTiltDeg = 3): Record<string, [number, number]>[] {
+  const tiltRad = torsoTiltDeg * Math.PI / 180;
+  const kneeRad = kneeAngleDeg * Math.PI / 180;
+  return Array.from({ length: frames }, () => ({
+    left_shoulder: [360 + 220 * Math.sin(tiltRad), 520 - 220 * Math.cos(tiltRad)],
+    left_hip: [360, 520],
+    left_knee: [560, 520],
+    left_ankle: [560 - 200 * Math.cos(kneeRad), 520 + 200 * Math.sin(kneeRad)],
+  }));
+}
+
+/** Side-view angle cycle for glute-bridge (hip angle), leg-raise (hipAnkle angle), knee-push-up (elbow), superman (backArch). */
+export function sideAngleSeries(
+  angles: readonly number[],
+  kind: 'knee-push-up' | 'glute-bridge' | 'leg-raise' | 'superman',
+): Record<string, [number, number]>[] {
+  return angles.map(angle => {
+    const rad = angle * Math.PI / 180;
+    if (kind === 'knee-push-up') {
+      return {
+        left_shoulder: [300, 400], left_elbow: [500, 400],
+        left_wrist: [500 - 180 * Math.cos(rad), 400 + 180 * Math.sin(rad)],
+        left_hip: [650, 400], left_knee: [820, 400],
+      };
+    }
+    if (kind === 'glute-bridge') {
+      return {
+        left_shoulder: [300, 700], left_hip: [500, 700],
+        left_knee: [500 - 180 * Math.cos(rad), 700 - 180 * Math.sin(rad)],
+        left_ankle: [720, 700],
+      };
+    }
+    if (kind === 'leg-raise') {
+      return {
+        left_shoulder: [300, 700], left_hip: [500, 700],
+        left_knee: [500 - 160 * Math.cos(rad), 700 - 160 * Math.sin(rad)],
+        left_ankle: [500 - 320 * Math.cos(rad), 700 - 320 * Math.sin(rad)],
+      };
+    }
+    return {
+      left_shoulder: [300, 700], left_hip: [500, 700],
+      left_knee: [660, 700],
+      left_ankle: [500 - 300 * Math.cos(rad), 700 - 300 * Math.sin(rad)],
+    };
+  });
+}

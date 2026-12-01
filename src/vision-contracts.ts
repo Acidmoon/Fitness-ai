@@ -10,12 +10,26 @@ export type KeypointName = typeof KEYPOINT_NAMES[number];
 export const SUPPORTED_EXERCISES = [
   'squat',
   'push-up',
+  'knee-push-up',
   'crunch',
   'sit-up',
+  'pull-up',
   'plank',
+  'side-plank',
   'jump-rope',
   'sit-and-reach',
   'balance',
+  'jumping-jack',
+  'high-knees',
+  'butt-kicks',
+  'arm-circles',
+  'lunge',
+  'mountain-climber',
+  'glute-bridge',
+  'leg-raise',
+  'wall-sit',
+  'jump-squat',
+  'superman',
 ] as const;
 export type SupportedExercise = typeof SUPPORTED_EXERCISES[number];
 export type MotionMeasurementMode = 'cycle' | 'hold' | 'oscillation' | 'reach';

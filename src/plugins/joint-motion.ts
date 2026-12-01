@@ -2,8 +2,10 @@ import { Service, type Context } from 'cordis';
 import { FitnessError } from '../contracts.ts';
 import {
   getMotionRule,
-  type AlignmentHoldMotionConfig, type BalanceHoldMotionConfig, type JointCycleMotionConfig,
-  type JointMeasure, type MotionRuleConfig, type ReachHoldMotionConfig, type VerticalOscillationMotionConfig,
+  type AlignmentHoldMotionConfig, type AlternatingMotionConfig, type AngleHoldMotionConfig,
+  type ArmOscillationMotionConfig, type BalanceHoldMotionConfig, type JointCycleMotionConfig,
+  type JointMeasure, type MotionRuleConfig, type PullCycleMotionConfig,
+  type ReachHoldMotionConfig, type SpreadCycleMotionConfig, type VerticalOscillationMotionConfig,
 } from '../motion-rules.ts';
 import {
   isSupportedExercise, type FitnessMotion, type Keypoint, type KeypointName, type MotionAnalysis,
@@ -54,12 +56,7 @@ function torsoLift(shoulder: Keypoint, hip: Keypoint): number | null {
   return Math.atan2(dy, dx) * 180 / Math.PI;
 }
 
-type Profile =
-  | JointCycleMotionConfig
-  | AlignmentHoldMotionConfig
-  | BalanceHoldMotionConfig
-  | VerticalOscillationMotionConfig
-  | ReachHoldMotionConfig;
+type Profile = MotionRuleConfig;
 
 /** Mutable during extraction (signal normalization); frozen before it leaves `analyze`. */
 interface Feature {
@@ -74,6 +71,18 @@ interface Feature {
   bodyLength: number | null;
   kneeAngle: number | null;
   upright: boolean;
+  leftSignal?: number | null;
+  rightSignal?: number | null;
+  symmetry?: number | null;
+  sway?: number | null;
+}
+
+function emptyFeature(frame: PoseFrame, confidence: number): Feature {
+  return {
+    frameIndex: frame.frameIndex, timestampMs: frame.timestampMs, confidence,
+    angle: null, torsoInclination: null, bodyAlignment: null,
+    signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
+  };
 }
 
 function namesFor(side: Side, parts: readonly string[]): KeypointName[] {
@@ -175,6 +184,176 @@ function extractBalance(poses: PoseSequence, profile: BalanceHoldMotionConfig): 
   return { side, features: frames };
 }
 
+function extractPull(poses: PoseSequence, profile: PullCycleMotionConfig): { side: Side; features: Feature[] } {
+  const angleHistory: number[] = [];
+  let lastValid = -Infinity;
+  const frames = poses.frames.map((frame): Feature => {
+    const selected = points(frame, profile.bilateralParts);
+    const confidence = mean(selected.map(point => point.confidence));
+    if (!selected.every(point => inBounds(point, poses))) return emptyFeature(frame, confidence);
+    const byName = (name: KeypointName) => frame.keypoints.find(item => item.name === name)!;
+    const nose = byName('nose');
+    const ls = byName('left_shoulder'); const rs = byName('right_shoulder');
+    const le = byName('left_elbow'); const re = byName('right_elbow');
+    const lw = byName('left_wrist'); const rw = byName('right_wrist');
+    const lh = byName('left_hip'); const rh = byName('right_hip');
+    const leftElbow = jointAngle(ls, le, lw);
+    const rightElbow = jointAngle(rs, re, rw);
+    const midShoulder = midpoint(ls, rs, 'left_shoulder');
+    const midWrist = midpoint(lw, rw, 'left_wrist');
+    const midHip = midpoint(lh, rh, 'left_hip');
+    const torsoSpan = Math.hypot(midHip.x - midShoulder.x, midHip.y - midShoulder.y);
+    if (leftElbow === null || rightElbow === null || torsoSpan < EPSILON || midWrist.y >= midShoulder.y) {
+      return emptyFeature(frame, confidence);
+    }
+    const rawAngle = (leftElbow + rightElbow) / 2;
+    if (frame.timestampMs - lastValid > MAX_GAP_MS) angleHistory.length = 0;
+    lastValid = frame.timestampMs;
+    const smoothed = medianPush(angleHistory, rawAngle);
+    const torsoInclination = Math.atan2(Math.abs(midShoulder.x - midHip.x), Math.abs(midShoulder.y - midHip.y)) * 180 / Math.PI;
+    const headAboveWrist = (midWrist.y - nose.y) / torsoSpan;
+    const sway = (midHip.x - midWrist.x) / torsoSpan;
+    return {
+      frameIndex: frame.frameIndex, timestampMs: frame.timestampMs, confidence,
+      angle: smoothed, torsoInclination, bodyAlignment: 180 - torsoInclination,
+      signal: headAboveWrist, slope: Math.abs(sway), bodyLength: torsoSpan,
+      kneeAngle: null, upright: midShoulder.y < midHip.y, sway,
+    };
+  });
+  return { side: 'left', features: frames };
+}
+
+function extractSpread(poses: PoseSequence, profile: SpreadCycleMotionConfig): { side: Side; features: Feature[] } {
+  const spreadHistory: number[] = [];
+  let lastValid = -Infinity;
+  const frames = poses.frames.map((frame): Feature => {
+    const selected = points(frame, profile.bilateralParts);
+    const confidence = mean(selected.map(point => point.confidence));
+    if (!selected.every(point => inBounds(point, poses))) return emptyFeature(frame, confidence);
+    const byName = (name: KeypointName) => frame.keypoints.find(item => item.name === name)!;
+    const ls = byName('left_shoulder'); const rs = byName('right_shoulder');
+    const lw = byName('left_wrist'); const rw = byName('right_wrist');
+    const lh = byName('left_hip'); const rh = byName('right_hip');
+    const la = byName('left_ankle'); const ra = byName('right_ankle');
+    const midShoulder = midpoint(ls, rs, 'left_shoulder');
+    const midHip = midpoint(lh, rh, 'left_hip');
+    const torsoSpan = Math.hypot(midHip.x - midShoulder.x, midHip.y - midShoulder.y);
+    if (torsoSpan < EPSILON || midShoulder.y >= midHip.y) return emptyFeature(frame, confidence);
+    const ankleSpread = Math.abs(la.x - ra.x) / torsoSpan;
+    const leftLift = (ls.y - lw.y) / torsoSpan;
+    const rightLift = (rs.y - rw.y) / torsoSpan;
+    const wristLift = (leftLift + rightLift) / 2;
+    const rawSpread = clamp((ankleSpread - 0.15) / 0.85) * 50 + clamp((wristLift + 0.5) / 1.3) * 50;
+    if (frame.timestampMs - lastValid > MAX_GAP_MS) spreadHistory.length = 0;
+    lastValid = frame.timestampMs;
+    const smoothed = medianPush(spreadHistory, rawSpread);
+    const torsoInclination = Math.atan2(Math.abs(midShoulder.x - midHip.x), Math.abs(midShoulder.y - midHip.y)) * 180 / Math.PI;
+    const symmetry = clamp(1 - Math.abs(leftLift - rightLift) / 0.8);
+    return {
+      frameIndex: frame.frameIndex, timestampMs: frame.timestampMs, confidence,
+      angle: smoothed, torsoInclination, bodyAlignment: 180 - torsoInclination,
+      signal: smoothed / 100, slope: null, bodyLength: torsoSpan,
+      kneeAngle: null, upright: true, symmetry,
+    };
+  });
+  return { side: 'left', features: frames };
+}
+
+function extractAlternating(poses: PoseSequence, profile: AlternatingMotionConfig): { side: Side; features: Feature[] } {
+  const leftHistory: number[] = [];
+  const rightHistory: number[] = [];
+  let lastValid = -Infinity;
+  const frames = poses.frames.map((frame): Feature => {
+    const selected = points(frame, profile.bilateralParts);
+    const confidence = mean(selected.map(point => point.confidence));
+    if (!selected.every(point => inBounds(point, poses))) return emptyFeature(frame, confidence);
+    const byName = (name: KeypointName) => frame.keypoints.find(item => item.name === name)!;
+    const ls = byName('left_shoulder'); const rs = byName('right_shoulder');
+    const lh = byName('left_hip'); const rh = byName('right_hip');
+    const lk = byName('left_knee'); const rk = byName('right_knee');
+    const midShoulder = midpoint(ls, rs, 'left_shoulder');
+    const midHip = midpoint(lh, rh, 'left_hip');
+    const torsoSpan = Math.hypot(midHip.x - midShoulder.x, midHip.y - midShoulder.y);
+    if (torsoSpan < EPSILON) return emptyFeature(frame, confidence);
+    const torsoInclination = Math.atan2(Math.abs(midShoulder.x - midHip.x), Math.abs(midShoulder.y - midHip.y)) * 180 / Math.PI;
+
+    let rawLeft: number | null = null;
+    let rawRight: number | null = null;
+    let slope: number | null = null;
+    if (profile.primitive === 'alternating-lift') {
+      if (midShoulder.y >= midHip.y) return emptyFeature(frame, confidence);
+      // 0 = knee one torso-length below hip, 1 = knee at hip height.
+      rawLeft = 1 + (lh.y - lk.y) / torsoSpan;
+      rawRight = 1 + (rh.y - rk.y) / torsoSpan;
+    } else if (profile.primitive === 'alternating-flex') {
+      const la = byName('left_ankle'); const ra = byName('right_ankle');
+      const leftKnee = jointAngle(lh, lk, la);
+      const rightKnee = jointAngle(rh, rk, ra);
+      if (leftKnee === null || rightKnee === null) return emptyFeature(frame, confidence);
+      rawLeft = 180 - leftKnee;
+      rawRight = 180 - rightKnee;
+    } else {
+      const la = byName('left_ankle'); const ra = byName('right_ankle');
+      const midAnkle = midpoint(la, ra, 'left_ankle');
+      const bodySpan = Math.hypot(midAnkle.x - midShoulder.x, midAnkle.y - midShoulder.y);
+      if (bodySpan < EPSILON) return emptyFeature(frame, confidence);
+      slope = Math.abs(midAnkle.y - midShoulder.y) / bodySpan;
+      const leftHip = jointAngle(ls, lh, lk);
+      const rightHip = jointAngle(rs, rh, rk);
+      if (leftHip === null || rightHip === null) return emptyFeature(frame, confidence);
+      rawLeft = 180 - leftHip;
+      rawRight = 180 - rightHip;
+    }
+    if (frame.timestampMs - lastValid > MAX_GAP_MS) {
+      leftHistory.length = 0;
+      rightHistory.length = 0;
+    }
+    lastValid = frame.timestampMs;
+    const smoothL = medianPush(leftHistory, rawLeft);
+    const smoothR = medianPush(rightHistory, rawRight);
+    const dominant = Math.max(smoothL, smoothR);
+    return {
+      frameIndex: frame.frameIndex, timestampMs: frame.timestampMs, confidence,
+      angle: dominant, torsoInclination, bodyAlignment: 180 - torsoInclination,
+      signal: dominant, slope, bodyLength: torsoSpan, kneeAngle: null, upright: midShoulder.y < midHip.y,
+      leftSignal: smoothL, rightSignal: smoothR,
+    };
+  });
+  return { side: 'left', features: frames };
+}
+
+function extractArmOscillation(poses: PoseSequence, profile: ArmOscillationMotionConfig): { side: Side; features: Feature[] } {
+  const signalHistory: number[] = [];
+  let lastValid = -Infinity;
+  const frames = poses.frames.map((frame): Feature => {
+    const selected = points(frame, profile.bilateralParts);
+    const confidence = mean(selected.map(point => point.confidence));
+    if (!selected.every(point => inBounds(point, poses))) return emptyFeature(frame, confidence);
+    const byName = (name: KeypointName) => frame.keypoints.find(item => item.name === name)!;
+    const ls = byName('left_shoulder'); const rs = byName('right_shoulder');
+    const lw = byName('left_wrist'); const rw = byName('right_wrist');
+    const lh = byName('left_hip'); const rh = byName('right_hip');
+    const midShoulder = midpoint(ls, rs, 'left_shoulder');
+    const midHip = midpoint(lh, rh, 'left_hip');
+    const torsoSpan = Math.hypot(midHip.x - midShoulder.x, midHip.y - midShoulder.y);
+    if (torsoSpan < EPSILON || midShoulder.y >= midHip.y) return emptyFeature(frame, confidence);
+    const leftRel = (ls.y - lw.y) / torsoSpan;
+    const rightRel = (rs.y - rw.y) / torsoSpan;
+    const avgRel = (leftRel + rightRel) / 2;
+    if (frame.timestampMs - lastValid > MAX_GAP_MS) signalHistory.length = 0;
+    lastValid = frame.timestampMs;
+    const smoothed = medianPush(signalHistory, avgRel);
+    const torsoInclination = Math.atan2(Math.abs(midShoulder.x - midHip.x), Math.abs(midShoulder.y - midHip.y)) * 180 / Math.PI;
+    const symmetry = clamp(1 - Math.abs(leftRel - rightRel) / 0.6);
+    return {
+      frameIndex: frame.frameIndex, timestampMs: frame.timestampMs, confidence,
+      angle: smoothed * 90 + 90, torsoInclination, bodyAlignment: 180 - torsoInclination,
+      signal: smoothed, slope: null, bodyLength: torsoSpan, kneeAngle: null, upright: true, symmetry,
+    };
+  });
+  return { side: 'left', features: frames };
+}
+
 function quantileRange(values: readonly number[], lowFraction: number, highFraction: number): number {
   if (values.length < 6) return Infinity;
   return percentile(values, highFraction) - percentile(values, lowFraction);
@@ -252,9 +431,18 @@ function detectForeshortening(
   return { enabled, refSpan };
 }
 
-function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExercise): { side: Side; features: Feature[]; foreshortened: boolean } {
-  if (profile.primitive === 'balance-hold') {
-    return { ...extractBalance(poses, profile), foreshortened: false };
+function extract(poses: PoseSequence, profile: Profile): { side: Side; features: Feature[]; foreshortened: boolean } {
+  if ('bilateralParts' in profile) {
+    switch (profile.primitive) {
+      case 'balance-hold': return { ...extractBalance(poses, profile), foreshortened: false };
+      case 'pull-cycle': return { ...extractPull(poses, profile), foreshortened: false };
+      case 'spread-cycle': return { ...extractSpread(poses, profile), foreshortened: false };
+      case 'arm-oscillation': return { ...extractArmOscillation(poses, profile), foreshortened: false };
+      case 'alternating-lift':
+      case 'alternating-flex':
+      case 'alternating-hip-flex':
+        return { ...extractAlternating(poses, profile), foreshortened: false };
+    }
   }
   const reliability = (side: Side) => mean(poses.frames.map(frame =>
     Math.min(...points(frame, namesFor(side, profile.parts)).map(point => point.confidence))));
@@ -268,36 +456,34 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
   const angleHistory: number[] = [];
   const signalHistory: number[] = [];
   let lastValid = -Infinity;
+  const hasAnkle = profile.parts.includes('ankle');
+  const hasKnee = profile.parts.includes('knee');
 
   const frames = poses.frames.map((frame): Feature => {
     const selected = points(frame, names);
     const confidence = mean(selected.map(point => point.confidence));
     const base = { frameIndex: frame.frameIndex, timestampMs: frame.timestampMs, confidence };
     if (!selected.every(point => inBounds(point, poses))) {
-      return {
-        ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
-      };
+      return emptyFeature(frame, confidence);
     }
     const point = (name: string) => frame.keypoints.find(item => item.name === `${side}_${name}`)!;
-    const shoulder = point('shoulder'); const hip = point('hip'); const ankle = point('ankle');
-    const bodyAlignment = jointAngle(shoulder, hip, ankle);
+    const shoulder = point('shoulder'); const hip = point('hip');
+    const distal = hasAnkle ? point('ankle') : point('knee');
+    const bodyAlignment = jointAngle(shoulder, hip, distal);
+    const kneeAngle = hasAnkle && hasKnee ? jointAngle(hip, point('knee'), point('ankle')) : null;
     const torsoInclination = Math.atan2(Math.abs(shoulder.x - hip.x), Math.abs(shoulder.y - hip.y)) * 180 / Math.PI;
-    const span = Math.hypot(ankle.x - shoulder.x, ankle.y - shoulder.y);
+    const span = Math.hypot(distal.x - shoulder.x, distal.y - shoulder.y);
 
-    if (profile.mode === 'reach') {
+    if (profile.primitive === 'reach-hold') {
+      const ankle = point('ankle');
       const knee = point('knee');
       const wrist = point('wrist');
       const hipAngle = jointAngle(shoulder, hip, knee);
-      const kneeAngle = jointAngle(hip, knee, ankle);
       const legDx = ankle.x - hip.x;
       const legDy = ankle.y - hip.y;
       const legLength = Math.hypot(legDx, legDy);
       if (hipAngle === null || kneeAngle === null || bodyAlignment === null || legLength < EPSILON) {
-        return {
-          ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-          signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
-        };
+        return emptyFeature(frame, confidence);
       }
       if (frame.timestampMs - lastValid > MAX_GAP_MS) {
         angleHistory.length = 0;
@@ -320,21 +506,23 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
       };
     }
 
-    let raw = profile.mode === 'cycle' ? measureAngle(profile.measure, point) : bodyAlignment;
+    let raw = profile.primitive === 'joint-cycle' || profile.primitive === 'torso-lift-cycle'
+      ? measureAngle(profile.measure, point)
+      : profile.primitive === 'angle-hold'
+        ? measureAngle(profile.measure, point)
+        : bodyAlignment;
     if (raw === null || bodyAlignment === null || span < EPSILON) {
-      return {
-        ...base, angle: null, torsoInclination: null, bodyAlignment: null,
-        signal: null, slope: null, bodyLength: null, kneeAngle: null, upright: false,
-      };
+      return emptyFeature(frame, confidence);
     }
     if (foreshortening.enabled) {
-      if (exercise === 'squat') {
+      if (foreshorteningMode === 'squat') {
         const knee = point('knee');
+        const ankle = point('ankle');
         if (shoulder.y < hip.y && hip.y < knee.y && knee.y < ankle.y) {
           const compression = Math.max(0, 1 - (ankle.y - hip.y) / foreshortening.refSpan - 0.03);
           raw = Math.min(raw, Math.max(45, 180 - compression * 240));
         }
-      } else if (exercise === 'push-up') {
+      } else if (foreshorteningMode === 'push-up') {
         const wrist = point('wrist');
         if (wrist.y > shoulder.y) {
           const armSpan = Math.hypot(wrist.x - shoulder.x, wrist.y - shoulder.y);
@@ -352,13 +540,13 @@ function extract(poses: PoseSequence, profile: Profile, exercise: SupportedExerc
       torsoInclination,
       bodyAlignment,
       bodyLength: span,
-      slope: Math.abs(ankle.y - shoulder.y) / span,
-      signal: exercise === 'jump-rope' ? hip.y : null,
-      kneeAngle: null,
-      upright: false,
+      slope: Math.abs(distal.y - shoulder.y) / span,
+      signal: profile.primitive === 'vertical-oscillation' ? hip.y : null,
+      kneeAngle,
+      upright: shoulder.y < hip.y,
     };
   });
-  if (exercise === 'jump-rope') normalizeSignal(frames);
+  if (profile.primitive === 'vertical-oscillation') normalizeSignal(frames);
   return { side, features: frames, foreshortened: foreshortening.enabled };
 }
 
@@ -453,9 +641,11 @@ function detectCycle(
       && extreme.timestampMs > start.timestampMs && extreme.timestampMs < frame.timestampMs) {
       const stability = profile.stability === 'torso'
         ? clamp(1 - deviation(active.map(item => item.torsoInclination ?? 0)) / 45)
-        : profile.stability === 'alignment'
+        : profile.stability === 'alignment' || profile.stability === 'kneeAlignment'
           ? mean(active.map(item => clamp(1 - Math.abs(180 - (item.bodyAlignment ?? 180)) / 90)))
-          : clamp(1 - deviation(angles) / 25);
+          : profile.stability === 'kneeExtension'
+            ? mean(active.map(item => clamp(1 - Math.abs(180 - (item.kneeAngle ?? 180)) / 60)))
+            : clamp(1 - deviation(angles) / 25);
       repetitions.push(Object.freeze({
         startMs: start.timestampMs, bottomMs: extreme.timestampMs, endMs: frame.timestampMs,
         minAngle, maxAngle, durationMs, rangeOfMotion: clamp((maxAngle - minAngle) / profile.rangeScale),
@@ -664,13 +854,283 @@ function detectOscillation(features: readonly Feature[], profile: VerticalOscill
   return { repetitions, discarded, interruptions: 0 };
 }
 
+function detectPullCycle(features: readonly Feature[], profile: PullCycleMotionConfig): { repetitions: MotionRepetition[]; discarded: number; interruptions: number } {
+  const isExtended = (value: number) => value >= profile.extendedAngleDeg - EPSILON;
+  const hasEntered = (value: number) => value <= profile.extendedAngleDeg - profile.enterDelta + EPSILON;
+  let ready: Feature | undefined;
+  let active: Feature[] | undefined;
+  let lastValid = -Infinity;
+  let discarded = 0;
+  let interruptions = 0;
+  const repetitions: MotionRepetition[] = [];
+
+  for (const frame of features) {
+    if (frame.angle === null) continue;
+    if (frame.timestampMs - lastValid > MAX_GAP_MS) {
+      if (active) interruptions++;
+      ready = undefined; active = undefined;
+    }
+    lastValid = frame.timestampMs;
+    if (!active) {
+      if (isExtended(frame.angle)) ready = frame;
+      else if (ready && hasEntered(frame.angle)) { active = [ready, frame]; ready = undefined; }
+      continue;
+    }
+    active.push(frame);
+    const start = active[0]!;
+    if (frame.timestampMs - start.timestampMs > MAX_CYCLE_MS) {
+      discarded++; active = undefined; ready = undefined; continue;
+    }
+    if (!isExtended(frame.angle)) continue;
+    const extreme = active.reduce((best, item) => item.angle! < best.angle! ? item : best);
+    const angles = active.map(item => item.angle!);
+    const maxAngle = Math.max(...angles);
+    const minAngle = Math.min(...angles);
+    const durationMs = frame.timestampMs - start.timestampMs;
+    const peakHead = Math.max(...active.map(item => item.signal ?? -Infinity));
+    const reachedTop = minAngle <= profile.maxPeakElbowDeg || peakHead >= -profile.headMarginRatio;
+    if (reachedTop && maxAngle - minAngle >= profile.minRange - EPSILON && durationMs >= 500 && active.length >= 4
+      && extreme.timestampMs > start.timestampMs && extreme.timestampMs < frame.timestampMs) {
+      const swayStd = deviation(active.map(item => item.sway ?? 0));
+      const stability = clamp(1 - swayStd / 0.35);
+      repetitions.push(Object.freeze({
+        startMs: start.timestampMs, bottomMs: extreme.timestampMs, endMs: frame.timestampMs,
+        minAngle, maxAngle, durationMs, rangeOfMotion: clamp((maxAngle - minAngle) / profile.rangeScale),
+        stability, confidence: mean(active.map(item => item.confidence)),
+      }));
+    } else { discarded++; }
+    active = undefined; ready = frame;
+  }
+  if (active) discarded++;
+  return { repetitions, discarded, interruptions };
+}
+
+function detectAngleHolds(features: readonly Feature[], profile: AngleHoldMotionConfig): { repetitions: MotionRepetition[]; holds: MotionHold[]; discarded: number; interruptions: number } {
+  const acceptable = (frame: Feature) => frame.angle !== null
+    && frame.angle >= profile.minAngleDeg - EPSILON
+    && frame.angle <= profile.maxAngleDeg + EPSILON
+    && frame.torsoInclination !== null
+    && frame.torsoInclination <= profile.maxTorsoTiltDeg + EPSILON;
+  const repetitions: MotionRepetition[] = [];
+  const holds: MotionHold[] = [];
+  let run: Feature[] = [];
+  let discarded = 0;
+  let interruptions = 0;
+
+  const flush = () => {
+    if (!run.length) return;
+    const start = run[0]!; const end = run[run.length - 1]!;
+    const durationMs = end.timestampMs - start.timestampMs;
+    if (durationMs < profile.minHoldMs || run.length < 4) { discarded++; run = []; return; }
+    const halfBand = Math.max(profile.maxAngleDeg - profile.idealAngleDeg, profile.idealAngleDeg - profile.minAngleDeg, 1);
+    const angleScore = mean(run.map(frame => clamp(1 - Math.abs(frame.angle! - profile.idealAngleDeg) / halfBand)));
+    const uprightScore = mean(run.map(frame => clamp(1 - (frame.torsoInclination ?? profile.maxTorsoTiltDeg) / profile.maxTorsoTiltDeg)));
+    const alignment = clamp(0.7 * angleScore + 0.3 * uprightScore);
+    const angleSway = deviation(run.map(frame => frame.angle!));
+    const torsoSway = deviation(run.map(frame => frame.torsoInclination ?? 0));
+    const stability = clamp(1 - (angleSway / 20 + torsoSway / 15) / 2);
+    const confidence = mean(run.map(frame => frame.confidence));
+    holds.push(Object.freeze({ startMs: start.timestampMs, endMs: end.timestampMs, durationMs, alignment, stability, confidence }));
+    repetitions.push(Object.freeze({
+      startMs: start.timestampMs, bottomMs: end.timestampMs, endMs: end.timestampMs,
+      durationMs, rangeOfMotion: alignment, stability, confidence, alignment,
+    }));
+    run = [];
+  };
+
+  for (const frame of features) {
+    if (frame.angle === null) continue;
+    if (run.length && frame.timestampMs - run[run.length - 1]!.timestampMs > MAX_GAP_MS) {
+      interruptions++;
+      flush();
+    }
+    if (acceptable(frame)) run.push(frame);
+    else flush();
+  }
+  flush();
+  return { repetitions, holds, discarded, interruptions };
+}
+
+function detectSpreadCycle(features: readonly Feature[], profile: SpreadCycleMotionConfig): { repetitions: MotionRepetition[]; discarded: number; interruptions: number } {
+  const isClosed = (value: number) => value <= profile.closedThreshold + EPSILON;
+  const hasOpened = (value: number) => value >= profile.openThreshold - EPSILON;
+  let ready: Feature | undefined;
+  let active: Feature[] | undefined;
+  let lastValid = -Infinity;
+  let discarded = 0;
+  let interruptions = 0;
+  const repetitions: MotionRepetition[] = [];
+
+  for (const frame of features) {
+    if (frame.angle === null) continue;
+    if (frame.timestampMs - lastValid > MAX_GAP_MS) {
+      if (active) interruptions++;
+      ready = undefined; active = undefined;
+    }
+    lastValid = frame.timestampMs;
+    if (!active) {
+      if (isClosed(frame.angle)) ready = frame;
+      else if (ready && hasOpened(frame.angle)) { active = [ready, frame]; ready = undefined; }
+      continue;
+    }
+    active.push(frame);
+    const start = active[0]!;
+    if (frame.timestampMs - start.timestampMs > MAX_CYCLE_MS) {
+      discarded++; active = undefined; ready = undefined; continue;
+    }
+    if (!isClosed(frame.angle)) continue;
+    const peak = active.reduce((best, item) => item.angle! > best.angle! ? item : best);
+    const values = active.map(item => item.angle!);
+    const maxVal = Math.max(...values);
+    const minVal = Math.min(...values);
+    const durationMs = frame.timestampMs - start.timestampMs;
+    if (maxVal - minVal >= profile.minRange - EPSILON && durationMs >= 300 && active.length >= 4
+      && peak.timestampMs > start.timestampMs && peak.timestampMs < frame.timestampMs) {
+      const sym = mean(active.map(item => item.symmetry ?? 1));
+      const torsoScore = clamp(1 - deviation(active.map(item => item.torsoInclination ?? 0)) / 30);
+      repetitions.push(Object.freeze({
+        startMs: start.timestampMs, bottomMs: peak.timestampMs, endMs: frame.timestampMs,
+        minAngle: minVal, maxAngle: maxVal, durationMs,
+        rangeOfMotion: clamp((maxVal - minVal) / profile.rangeScale),
+        stability: clamp(0.6 * sym + 0.4 * torsoScore),
+        confidence: mean(active.map(item => item.confidence)),
+      }));
+    } else { discarded++; }
+    active = undefined; ready = frame;
+  }
+  if (active) discarded++;
+  return { repetitions, discarded, interruptions };
+}
+
+function detectAlternating(features: readonly Feature[], profile: AlternatingMotionConfig): { repetitions: MotionRepetition[]; discarded: number; interruptions: number } {
+  const usable = features.filter(frame =>
+    frame.leftSignal !== undefined && frame.leftSignal !== null
+    && frame.rightSignal !== undefined && frame.rightSignal !== null
+    && (profile.maxSlope === undefined || (frame.slope ?? 1) <= profile.maxSlope));
+  if (usable.length < 5) return { repetitions: [], discarded: 0, interruptions: 0 };
+
+  const findPeaks = (series: readonly number[], sideTag: 'L' | 'R') => {
+    const base = percentile(series, 0.15);
+    const peaks: { index: number; value: number; prominence: number; side: 'L' | 'R' }[] = [];
+    for (let i = 1; i < series.length - 1; i++) {
+      const cur = series[i]!;
+      if (cur >= series[i - 1]! && cur > series[i + 1]!) {
+        const prominence = cur - base;
+        if (prominence >= profile.minPeak - EPSILON) {
+          peaks.push({ index: i, value: cur, prominence, side: sideTag });
+        }
+      }
+    }
+    return peaks;
+  };
+
+  const leftSeries = usable.map(frame => frame.leftSignal!);
+  const rightSeries = usable.map(frame => frame.rightSignal!);
+  const rawPeaks = [...findPeaks(leftSeries, 'L'), ...findPeaks(rightSeries, 'R')]
+    .sort((a, b) => usable[a.index]!.timestampMs - usable[b.index]!.timestampMs);
+
+  const kept: typeof rawPeaks = [];
+  let discarded = 0;
+  for (const peak of rawPeaks) {
+    const last = kept[kept.length - 1];
+    if (last && usable[peak.index]!.timestampMs - usable[last.index]!.timestampMs < profile.minIntervalMs) {
+      if (peak.prominence > last.prominence) kept[kept.length - 1] = peak;
+      discarded++;
+    } else {
+      kept.push(peak);
+    }
+  }
+  if (!kept.length) return { repetitions: [], discarded, interruptions: 0 };
+
+  const intervals: number[] = [];
+  for (let i = 1; i < kept.length; i++) {
+    intervals.push(usable[kept[i]!.index]!.timestampMs - usable[kept[i - 1]!.index]!.timestampMs);
+  }
+  const avgInterval = intervals.length ? mean(intervals) : 500;
+  const rhythm = intervals.length > 1
+    ? clamp(1 - deviation(intervals) / Math.max(avgInterval, EPSILON) / 0.45)
+    : 1;
+  const torsoStability = profile.maxSlope === undefined
+    ? clamp(1 - deviation(usable.map(frame => frame.torsoInclination ?? 0)) / 30)
+    : clamp(1 - deviation(usable.map(frame => frame.slope ?? 0)) / 0.25);
+  const stability = clamp(0.6 * rhythm + 0.4 * torsoStability);
+
+  const repetitions = kept.map((peak, idx): MotionRepetition => {
+    const curFrame = usable[peak.index]!;
+    const prevTs = idx > 0 ? usable[kept[idx - 1]!.index]!.timestampMs : Math.max(0, curFrame.timestampMs - Math.round(avgInterval));
+    const nextTs = idx + 1 < kept.length ? usable[kept[idx + 1]!.index]!.timestampMs : curFrame.timestampMs + Math.round(avgInterval);
+    const startMs = Math.round((prevTs + curFrame.timestampMs) / 2);
+    const endMs = Math.max(startMs + 100, Math.round((curFrame.timestampMs + nextTs) / 2));
+    return Object.freeze({
+      startMs, bottomMs: curFrame.timestampMs, endMs,
+      durationMs: Math.max(100, endMs - startMs),
+      amplitude: peak.prominence,
+      rangeOfMotion: clamp(peak.prominence / profile.targetPeak),
+      stability,
+      confidence: curFrame.confidence,
+    });
+  });
+  return { repetitions, discarded, interruptions: 0 };
+}
+
+function detectArmOscillation(features: readonly Feature[], profile: ArmOscillationMotionConfig): { repetitions: MotionRepetition[]; discarded: number; interruptions: number } {
+  const samples = features.filter(frame => frame.signal !== null && frame.signal !== undefined);
+  if (samples.length < 8) return { repetitions: [], discarded: 0, interruptions: 0 };
+  const values = samples.map(frame => frame.signal!);
+  const smooth = values.map((_, index) => {
+    const window = values.slice(Math.max(0, index - 2), Math.min(values.length, index + 3)).sort((a, b) => a - b);
+    return window[Math.floor(window.length / 2)]!;
+  });
+  const maxima: number[] = [];
+  for (let index = 1; index < smooth.length - 1; index++) {
+    if (smooth[index]! >= smooth[index - 1]! && smooth[index]! > smooth[index + 1]!) maxima.push(index);
+  }
+  const kept: number[] = [];
+  for (const index of maxima) {
+    const last = kept[kept.length - 1];
+    if (last !== undefined && samples[index]!.timestampMs - samples[last]!.timestampMs < profile.minIntervalMs) {
+      if (smooth[index]! > smooth[last]!) kept[kept.length - 1] = index;
+    } else kept.push(index);
+  }
+  const collected: { repetition: MotionRepetition; durationMs: number; symmetry: number }[] = [];
+  let discarded = 0;
+  for (let index = 0; index + 1 < kept.length; index++) {
+    const a = kept[index]!; const b = kept[index + 1]!;
+    let valley = a;
+    for (let cursor = a; cursor <= b; cursor++) if (smooth[cursor]! < smooth[valley]!) valley = cursor;
+    const amplitude = Math.min(smooth[a]! - smooth[valley]!, smooth[b]! - smooth[valley]!);
+    if (amplitude < profile.minAmplitude) { discarded++; continue; }
+    const active = samples.slice(a, b + 1);
+    const durationMs = samples[b]!.timestampMs - samples[a]!.timestampMs;
+    collected.push({
+      durationMs,
+      symmetry: mean(active.map(frame => frame.symmetry ?? 1)),
+      repetition: {
+        startMs: samples[a]!.timestampMs, bottomMs: samples[valley]!.timestampMs,
+        endMs: samples[b]!.timestampMs, durationMs,
+        amplitude, rangeOfMotion: clamp(amplitude / profile.targetAmplitude), stability: 1,
+        confidence: mean(active.map(frame => frame.confidence)),
+      },
+    });
+  }
+  const durations = collected.map(item => item.durationMs);
+  const rhythm = durations.length > 1
+    ? clamp(1 - deviation(durations) / Math.max(mean(durations), EPSILON) / 0.4)
+    : 1;
+  const repetitions = collected.map(item => Object.freeze({
+    ...item.repetition,
+    stability: clamp(0.5 * rhythm + 0.5 * item.symmetry),
+  }));
+  return { repetitions, discarded, interruptions: 0 };
+}
+
 /**
  * Torso lift depends on camera height and how flat the athlete actually lies.
  * Derive the extended/entered thresholds from this session's own 10th/90th
  * percentile instead of assuming a fixed 0° baseline.
  */
 function adaptProfile(profile: Profile, features: readonly Feature[]): Profile {
-  if (profile.mode !== 'cycle' || profile.measure !== 'torsoLift') return profile;
+  if (profile.primitive !== 'torso-lift-cycle') return profile;
   const lifts = features.filter(frame => frame.angle !== null).map(frame => frame.angle!);
   if (lifts.length < 8) return profile;
   const low = percentile(lifts, 0.1);
@@ -698,8 +1158,8 @@ export class JointMotionPlugin extends Service implements FitnessMotion {
     if (!rule) {
       throw new FitnessError('UNSUPPORTED_EXERCISE', `动作分析暂不支持：${request.exercise}`);
     }
-    const baseProfile = rule.motion as Profile;
-    const extracted = extract(poses, baseProfile, request.exercise);
+    const baseProfile = rule.motion;
+    const extracted = extract(poses, baseProfile);
     const features = Object.freeze(extracted.features.map(frame => Object.freeze({
       frameIndex: frame.frameIndex,
       timestampMs: frame.timestampMs,
@@ -711,13 +1171,34 @@ export class JointMotionPlugin extends Service implements FitnessMotion {
     })));
     const profile = adaptProfile(baseProfile, extracted.features);
     type Detected = { repetitions: readonly MotionRepetition[]; discarded: number; interruptions: number; holds?: readonly MotionHold[] };
-    const detected: Detected = profile.mode === 'cycle'
-      ? detectCycle(extracted.features, profile, extracted.foreshortened)
-      : profile.mode === 'hold'
-        ? (profile.primitive === 'alignment-hold' ? detectPlankHolds(extracted.features, profile) : detectBalanceHolds(extracted.features, profile))
-        : profile.mode === 'reach'
-          ? detectReachHolds(extracted.features, profile)
-          : detectOscillation(extracted.features, profile);
+    const detect = (activeProfile: Profile): Detected => {
+      switch (activeProfile.primitive) {
+        case 'joint-cycle':
+        case 'torso-lift-cycle':
+          return detectCycle(extracted.features, activeProfile, extracted.foreshortened);
+        case 'pull-cycle':
+          return detectPullCycle(extracted.features, activeProfile);
+        case 'spread-cycle':
+          return detectSpreadCycle(extracted.features, activeProfile);
+        case 'alignment-hold':
+          return detectPlankHolds(extracted.features, activeProfile);
+        case 'balance-hold':
+          return detectBalanceHolds(extracted.features, activeProfile);
+        case 'angle-hold':
+          return detectAngleHolds(extracted.features, activeProfile);
+        case 'reach-hold':
+          return detectReachHolds(extracted.features, activeProfile);
+        case 'vertical-oscillation':
+          return detectOscillation(extracted.features, activeProfile);
+        case 'alternating-lift':
+        case 'alternating-flex':
+        case 'alternating-hip-flex':
+          return detectAlternating(extracted.features, activeProfile);
+        case 'arm-oscillation':
+          return detectArmOscillation(extracted.features, activeProfile);
+      }
+    };
+    const detected = detect(profile);
     const holds = detected.holds;
     const interruptions = detected.interruptions;
     const repetitions = detected.repetitions;

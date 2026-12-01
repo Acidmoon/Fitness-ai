@@ -40,7 +40,7 @@ test('all pinned source records are discoverable without dropping incomplete ent
     assert.equal(manifest.counts.exercises, 167);
     assert.equal(manifest.counts.projectDefined, 8);
     assert.equal(manifest.counts.goalScoring, 167);
-    assert.equal(manifest.counts.heuristicTechnique, 8);
+    assert.equal(manifest.counts.heuristicTechnique, 22);
     assert.equal(manifest.counts.calibratedTechnique, 0);
     assert.equal(manifest.counts.missingInstructions, 2);
     assert.equal(manifest.counts.partialInstructions, 0);
@@ -58,7 +58,11 @@ test('all pinned source records are discoverable without dropping incomplete ent
       'Jumping_Jacks', 'High_Knees', 'Butt_Kicks', 'Wall_Sit', 'Lying_Leg_Raise',
     ];
     assert.deepEqual(ids, [...source.map(item => item.id), ...projectIds]);
-    const upstreamHeuristic = ['Bodyweight_Squat', 'Pushups', 'Crunches', 'Sit-Up', 'Plank', 'Rope_Jumping'];
+    const upstreamHeuristic = [
+      'Bodyweight_Squat', 'Pushups', 'Crunches', 'Sit-Up', 'Plank', 'Rope_Jumping',
+      'Pullups', 'Side_Bridge', 'Arm_Circles', 'Bodyweight_Walking_Lunge',
+      'Mountain_Climbers', 'Butt_Lift_Bridge', 'Freehand_Jump_Squat', 'Superman',
+    ];
     for (const raw of source) {
       const definition = ctx.fitnessExercises.get(raw.id);
       const standard = ctx.fitnessExercises.getStandard(raw.id);
@@ -71,12 +75,11 @@ test('all pinned source records are discoverable without dropping incomplete ent
       assert.equal(standard.technique.status, upstreamHeuristic.includes(raw.id) ? 'heuristic' : 'unavailable');
       assert.equal(ctx.fitnessExercises.scoreGoal({ ...goal, exerciseId: raw.id }).total, 80);
     }
-    const projectHeuristic = new Set(['Sit_And_Reach', 'Single_Leg_Balance']);
     for (const projectId of projectIds) {
       const definition = ctx.fitnessExercises.get(projectId);
       const standard = ctx.fitnessExercises.getStandard(projectId);
       assert.equal(definition.origin, 'project');
-      assert.equal(standard.technique.status, projectHeuristic.has(projectId) ? 'heuristic' : 'unavailable');
+      assert.equal(standard.technique.status, 'heuristic');
       assert.equal(ctx.fitnessExercises.scoreGoal({ ...goal, exerciseId: projectId }).total, 80);
     }
     assert.equal(ctx.fitnessExercises.get('Side_Bridge').instructionStatus, 'missing');
@@ -146,7 +149,7 @@ test('catalog filters combine and pagination preserves a stable source order', a
     assert.ok(filtered.items.every(item => item.category === 'strength' && item.equipment === 'body only' &&
       [...item.primaryMuscles, ...item.secondaryMuscles].includes('quadriceps')));
     assert.equal(ctx.fitnessExercises.list({ query: '俯卧撑' }).items[0]?.id, 'Pushups');
-    assert.equal(ctx.fitnessExercises.list({ technique: 'heuristic' }).total, 8);
+    assert.equal(ctx.fitnessExercises.list({ technique: 'heuristic' }).total, 22);
     assert.equal(ctx.fitnessExercises.list({ category: 'cardio' }).total, 5);
     assert.equal(ctx.fitnessExercises.list({ equipment: null }).items.every(item => item.equipment === null), true);
     assert.deepEqual(ctx.fitnessExercises.list({ offset: 167 }).items, []);
