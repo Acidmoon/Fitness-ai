@@ -1,6 +1,7 @@
 import { Service, type Context } from 'cordis';
 import type { AdviceItem, AdviceResult, FitnessAdvice, ScoreResult, WorkoutSession } from '../contracts.ts';
 import type { FitnessExercises, HeuristicTechniqueStandard } from '../exercise-contracts.ts';
+import { getMotionRule } from '../motion-rules.ts';
 import type { SupportedExercise } from '../vision-contracts.ts';
 
 const POLICY = Object.freeze({ id: 'demo-workout-advice', version: '0.3.0', kind: 'heuristic' as const });
@@ -10,7 +11,7 @@ function formatSeconds(ms: number): string {
   return Number.isInteger(seconds) ? String(seconds) : String(Math.round(seconds * 10) / 10);
 }
 
-const RANGE_ADVICE: Readonly<Record<SupportedExercise, string>> = {
+const PLAIN_RANGE_ADVICE: Partial<Record<SupportedExercise, string>> = {
   squat: '下蹲幅度偏浅；在膝盖舒适的前提下可以再蹲深一点，侧面全身入镜会更清楚。',
   'push-up': '俯卧撑下放还不够深；手肘多弯一点让胸口更贴近地面，如果吃力可以先从跪姿练起。',
   crunch: '卷腹抬起幅度偏小；用腹部发力带动上背离地，别只用脖子往前凑。',
@@ -21,7 +22,7 @@ const RANGE_ADVICE: Readonly<Record<SupportedExercise, string>> = {
   balance: '单脚站立姿态有些歪斜；支撑腿站直、另一只脚清晰离地，上身尽量保持竖直。',
 };
 
-const STABILITY_ADVICE: Readonly<Record<SupportedExercise, string>> = {
+const PLAIN_STABILITY_ADVICE: Partial<Record<SupportedExercise, string>> = {
   squat: '下蹲过程中身体有点晃；可以先减少连续次数，放慢速度把每一下做稳。',
   'push-up': '俯卧撑过程中身体不够稳；全程收紧腹部和臀部，让肩、臀、脚尽量保持一条直线。',
   crunch: '卷腹起落过程有些晃动；放慢下落节奏，用腹部稳稳控制身体。',
@@ -67,8 +68,10 @@ export class RuleAdvicePlugin extends Service implements FitnessAdvice {
     const value = (key: string) => score.dimensions.find(item => item.key === key)?.value;
     const technique = this.resolveTechnique(session.exercise);
     const motionExercise = technique?.motionExercise;
+    const rule = motionExercise ? getMotionRule(motionExercise) : undefined;
     const isHold = technique?.targetUnit === 'seconds';
     const findings = score.findings ?? [];
+    const tempoStyle = rule?.advice.tempoStyle ?? technique?.measurementMode ?? 'cycle';
 
     if (score.quality.excludedRepetitions > 0) {
       add('improve-capture', `有 ${score.quality.excludedRepetitions} 段画面因为光线或遮挡没看清，未计入评分；下次调整机位、让全身入镜会更准。`);
@@ -81,8 +84,9 @@ export class RuleAdvicePlugin extends Service implements FitnessAdvice {
     }
     const range = value('rangeOfMotion');
     if (range !== undefined && range < 0.8) {
-      const specific = findings.find(item => RANGE_FINDING_CODES.has(item.code));
-      const fallback = (motionExercise ? RANGE_ADVICE[motionExercise] : undefined)
+      const specific = findings.find(item => RANGE_FINDING_CODES.has(item.code) || item.code.endsWith('-range'));
+      const fallback = (motionExercise ? PLAIN_RANGE_ADVICE[motionExercise] : undefined)
+        ?? rule?.advice.range
         ?? '动作幅度稍微偏小；在身体舒适的范围内把动作做完整。';
       const detail = specific ? `${specific.summary}；${specific.tip}` : fallback;
       add('improve-range', motionExercise === 'plank' && !detail.includes('平板支撑')
@@ -93,8 +97,9 @@ export class RuleAdvicePlugin extends Service implements FitnessAdvice {
     }
     const stability = value('stability');
     if (stability !== undefined && stability < 0.8) {
-      const specific = findings.find(item => STABILITY_FINDING_CODES.has(item.code));
-      const fallback = (motionExercise ? STABILITY_ADVICE[motionExercise] : undefined)
+      const specific = findings.find(item => STABILITY_FINDING_CODES.has(item.code) || item.code.endsWith('-stability'));
+      const fallback = (motionExercise ? PLAIN_STABILITY_ADVICE[motionExercise] : undefined)
+        ?? rule?.advice.stability
         ?? '动作过程中身体有些晃动；先放慢速度，把每一下做稳。';
       add('improve-stability', specific ? `${specific.summary}；${specific.tip}` : fallback);
     }
@@ -104,10 +109,10 @@ export class RuleAdvicePlugin extends Service implements FitnessAdvice {
       const maxSec = formatSeconds(technique?.tempo.maxMs ?? 5_000);
       if (isHold) {
         add('adjust-tempo', `单次连续保持时长不在建议的 ${minSec}–${maxSec} 秒区间内；尽量减少中途停顿，循序拉长连续支撑时间。`);
-      } else if (motionExercise === 'sit-and-reach') {
+      } else if (tempoStyle === 'reach') {
         add('adjust-tempo', `前屈保持时长不在建议的 ${minSec}–${maxSec} 秒区间内；伸到最远位置后稳稳停住 ${minSec} 秒以上效果更好。`);
-      } else if (motionExercise === 'jump-rope') {
-        add('adjust-tempo', `每次起跳间隔不在建议的 ${minSec}–${maxSec} 秒区间内；调整一下摇绳速度，保持稳定均匀的节拍。`);
+      } else if (tempoStyle === 'oscillation') {
+        add('adjust-tempo', `单次节奏周期不在建议的 ${minSec}–${maxSec} 秒区间内；调整一下动作频率，保持稳定均匀的节拍。`);
       } else {
         add('adjust-tempo', `部分动作做得偏快或偏慢，建议每次控制在 ${minSec}–${maxSec} 秒左右，稳稳完成更有效果。`);
       }

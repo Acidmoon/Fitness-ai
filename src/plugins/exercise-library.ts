@@ -2,8 +2,8 @@ import { Service, type Context } from 'cordis';
 import rawExercises from '../data/free-exercise-db/exercises.json' with { type: 'json' };
 import rawTranslationsZh from '../data/free-exercise-db/zh-cn.json' with { type: 'json' };
 import rawManifest from '../data/free-exercise-db/manifest.json' with { type: 'json' };
-import { FitnessError, type DimensionKey } from '../contracts.ts';
-import type { MotionMeasurementMode, SupportedExercise } from '../vision-contracts.ts';
+import { FitnessError } from '../contracts.ts';
+import { getMotionRuleByCatalogId } from '../motion-rules.ts';
 import {
   EXERCISE_CATEGORIES, EXERCISE_CATEGORY_LABELS,
   EXERCISE_EQUIPMENT, EXERCISE_EQUIPMENT_LABELS,
@@ -29,69 +29,21 @@ const ALIASES: Readonly<Record<string, readonly string[]>> = {
   Rope_Jumping: ['jump-rope', 'jumprope', '跳绳'],
   Sit_And_Reach: ['sit-and-reach', 'sitandreach', '坐位体前屈', '体前屈'],
   Single_Leg_Balance: ['balance', 'single-leg-balance', '单脚站立', '单脚站立平衡', '单脚站立平衡测试', '平衡测试'],
+  Pullups: ['pull-up', 'pullup', '引体向上'],
+  Knee_Pushups: ['knee-push-up', '跪姿俯卧撑'],
+  Bodyweight_Walking_Lunge: ['lunge', '弓步蹲', '箭步蹲'],
+  Jumping_Jacks: ['jumping-jack', '开合跳'],
+  High_Knees: ['high-knees', '高抬腿', '原地高抬腿'],
+  Butt_Kicks: ['butt-kicks', '后踢腿', '后踢腿跑'],
+  Arm_Circles: ['arm-circles', '手臂绕环'],
+  Mountain_Climbers: ['mountain-climber', '登山跑'],
+  Side_Bridge: ['side-plank', '侧平板支撑', '侧桥支撑'],
+  Butt_Lift_Bridge: ['glute-bridge', '臀桥', '徒手臀桥'],
+  Lying_Leg_Raise: ['leg-raise', '仰卧举腿'],
+  Wall_Sit: ['wall-sit', '靠墙静蹲'],
+  Freehand_Jump_Squat: ['jump-squat', '深蹲跳', '徒手深蹲跳'],
+  Superman: ['超人式', '超人式背伸展'],
 };
-
-interface TechniqueProfile {
-  readonly measurementMode: MotionMeasurementMode;
-  readonly targetUnit: 'repetitions' | 'seconds';
-  readonly weights: Readonly<Record<DimensionKey, number>>;
-  readonly tempo: { readonly minMs: number; readonly maxMs: number };
-}
-
-/** Uncalibrated demo weights; holds, reaches, and jumps use their own tempo windows. */
-const TECHNIQUE: Readonly<Record<SupportedExercise, TechniqueProfile>> = Object.freeze({
-  squat: {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 5_000 },
-  },
-  'push-up': {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 5_000 },
-  },
-  crunch: {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 1_500, maxMs: 4_000 },
-  },
-  'sit-up': {
-    measurementMode: 'cycle', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 40, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 5_000 },
-  },
-  plank: {
-    measurementMode: 'hold', targetUnit: 'seconds',
-    weights: { completion: 20, rangeOfMotion: 20, stability: 30, tempo: 30 },
-    tempo: { minMs: 20_000, maxMs: 600_000 },
-  },
-  'jump-rope': {
-    measurementMode: 'oscillation', targetUnit: 'repetitions',
-    weights: { completion: 20, rangeOfMotion: 25, stability: 30, tempo: 25 },
-    tempo: { minMs: 400, maxMs: 1_200 },
-  },
-  'sit-and-reach': {
-    measurementMode: 'reach', targetUnit: 'repetitions',
-    weights: { completion: 15, rangeOfMotion: 45, stability: 25, tempo: 15 },
-    tempo: { minMs: 2_000, maxMs: 15_000 },
-  },
-  balance: {
-    measurementMode: 'hold', targetUnit: 'seconds',
-    weights: { completion: 25, rangeOfMotion: 20, stability: 35, tempo: 20 },
-    tempo: { minMs: 10_000, maxMs: 300_000 },
-  },
-});
-
-const MOTION_EXERCISE_BY_ID: Readonly<Record<string, SupportedExercise>> = Object.freeze({
-  Bodyweight_Squat: 'squat',
-  Pushups: 'push-up',
-  Crunches: 'crunch',
-  'Sit-Up': 'sit-up',
-  Plank: 'plank',
-  Rope_Jumping: 'jump-rope',
-  Sit_And_Reach: 'sit-and-reach',
-  Single_Leg_Balance: 'balance',
-});
 
 const COMPLETION: CompletionStandard = Object.freeze({
   id: 'personal-goal-completion', version: '1.0.0', kind: 'goal-completion', origin: 'project',
@@ -101,19 +53,23 @@ const COMPLETION: CompletionStandard = Object.freeze({
 Object.freeze(GOAL_UNITS);
 
 function technique(id: string): ExerciseStandard['technique'] {
-  const exercise = MOTION_EXERCISE_BY_ID[id];
-  if (!exercise) return Object.freeze({ status: 'unavailable', reason: 'no-calibrated-policy' });
-  const profile = TECHNIQUE[exercise];
+  const rule = getMotionRuleByCatalogId(id);
+  if (!rule) return Object.freeze({ status: 'unavailable', reason: 'no-calibrated-policy' });
   const standard: HeuristicTechniqueStandard = {
     status: 'heuristic', origin: 'project', validation: 'uncalibrated',
-    policy: Object.freeze({ id: `demo-${exercise}-score`, version: '0.1.0', kind: 'heuristic' }),
-    observationSchema: 'workout@1.0', motionExercise: exercise,
-    measurementMode: profile.measurementMode, targetUnit: profile.targetUnit,
-    minConfidence: 0.6,
-    weights: Object.freeze({ ...profile.weights }),
-    tempo: Object.freeze({ ...profile.tempo }),
+    policy: Object.freeze({ id: `demo-${rule.exercise}-score`, version: rule.scoring.policyVersion, kind: 'heuristic' }),
+    observationSchema: 'workout@1.0', motionExercise: rule.exercise,
+    measurementMode: rule.motion.mode, targetUnit: rule.scoring.targetUnit,
+    minConfidence: rule.scoring.minConfidence,
+    weights: rule.scoring.weights,
+    tempo: rule.scoring.tempo,
   };
   return Object.freeze(standard);
+}
+
+function capabilitiesFor(id: string) {
+  const status = technique(id).status;
+  return Object.freeze({ goalScoring: true as const, techniqueScoring: status, poseAnalysis: status });
 }
 
 /** Project-defined campus fitness-test entries with no exact match in free-exercise-db. */
@@ -157,7 +113,7 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Sit_And_Reach',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'heuristic' as const, poseAnalysis: 'heuristic' as const }),
+      capabilities: capabilitiesFor('Sit_And_Reach'),
     }),
     Object.freeze({
       schemaVersion: '1.0' as const,
@@ -197,7 +153,239 @@ function projectDefinitions(): readonly ExerciseDefinition[] {
       origin: 'project' as const,
       sourceUrl: 'project://fitness-ai/exercises/Single_Leg_Balance',
       sourceRevision: PROJECT_REVISION,
-      capabilities: Object.freeze({ goalScoring: true as const, techniqueScoring: 'heuristic' as const, poseAnalysis: 'heuristic' as const }),
+      capabilities: capabilitiesFor('Single_Leg_Balance'),
+    }),
+    Object.freeze({
+      schemaVersion: '1.0' as const,
+      id: 'Knee_Pushups',
+      name: 'Knee Push-Up',
+      nameZh: '跪姿俯卧撑',
+      aliases: Object.freeze([...(ALIASES.Knee_Pushups ?? [])]),
+      category: 'strength' as const,
+      categoryLabel: EXERCISE_CATEGORY_LABELS.strength,
+      level: 'beginner' as const,
+      levelLabel: EXERCISE_LEVEL_LABELS.beginner,
+      force: 'push' as const,
+      forceLabel: EXERCISE_FORCE_LABELS.push,
+      mechanic: 'compound' as const,
+      mechanicLabel: EXERCISE_MECHANIC_LABELS.compound,
+      equipment: 'body only' as const,
+      equipmentLabel: EXERCISE_EQUIPMENT_LABELS['body only'],
+      primaryMuscles: Object.freeze(['chest'] as const),
+      primaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.chest] as const),
+      secondaryMuscles: Object.freeze(['shoulders', 'triceps', 'abdominals'] as const),
+      secondaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.shoulders, EXERCISE_MUSCLE_LABELS.triceps, EXERCISE_MUSCLE_LABELS.abdominals] as const),
+      instructions: Object.freeze([
+        'Place both knees on a mat and hands slightly wider than shoulder-width on the floor.',
+        'Keep a straight line from your shoulders through your hips to your knees with core engaged.',
+        'Lower your chest smoothly by bending your elbows until your upper arms approach horizontal.',
+        'Push back up steadily until your elbows return to full extension.',
+      ]),
+      instructionsZh: Object.freeze([
+        '双膝跪在垫子上，双手略宽于肩支撑在地面。',
+        '收紧核心，保持肩、髋、膝在一条直线上，避免塌腰或翘臀。',
+        '屈肘平稳下放胸部，至大臂接近与地面平行。',
+        '发力推起身体，直至双臂重新伸直还原。',
+      ]),
+      instructionStatus: 'available' as const,
+      imageUrls: Object.freeze([] as string[]),
+      mediaRights: 'unverified' as const,
+      origin: 'project' as const,
+      sourceUrl: 'project://fitness-ai/exercises/Knee_Pushups',
+      sourceRevision: PROJECT_REVISION,
+      capabilities: capabilitiesFor('Knee_Pushups'),
+    }),
+    Object.freeze({
+      schemaVersion: '1.0' as const,
+      id: 'Jumping_Jacks',
+      name: 'Jumping Jacks',
+      nameZh: '开合跳',
+      aliases: Object.freeze([...(ALIASES.Jumping_Jacks ?? [])]),
+      category: 'cardio' as const,
+      categoryLabel: EXERCISE_CATEGORY_LABELS.cardio,
+      level: 'beginner' as const,
+      levelLabel: EXERCISE_LEVEL_LABELS.beginner,
+      force: null,
+      forceLabel: null,
+      mechanic: 'compound' as const,
+      mechanicLabel: EXERCISE_MECHANIC_LABELS.compound,
+      equipment: 'body only' as const,
+      equipmentLabel: EXERCISE_EQUIPMENT_LABELS['body only'],
+      primaryMuscles: Object.freeze(['calves', 'quadriceps'] as const),
+      primaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.calves, EXERCISE_MUSCLE_LABELS.quadriceps] as const),
+      secondaryMuscles: Object.freeze(['shoulders', 'abductors'] as const),
+      secondaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.shoulders, EXERCISE_MUSCLE_LABELS.abductors] as const),
+      instructions: Object.freeze([
+        'Stand upright facing the camera with feet together and arms resting at your sides.',
+        'Jump both feet out to the sides while swinging both arms overhead simultaneously.',
+        'Jump smoothly back to the starting position with feet together and arms lowered.',
+        'Maintain a steady rhythm with soft knee landings throughout the set.',
+      ]),
+      instructionsZh: Object.freeze([
+        '面向镜头直立，双脚并拢，双臂自然垂于身体两侧。',
+        '双脚向两侧跳开，同时双臂经体侧向上挥举至头顶上方。',
+        '轻盈跳回双脚并拢、双臂自然下放的起始姿态。',
+        '全程保持均匀节拍，前脚掌缓冲落地。',
+      ]),
+      instructionStatus: 'available' as const,
+      imageUrls: Object.freeze([] as string[]),
+      mediaRights: 'unverified' as const,
+      origin: 'project' as const,
+      sourceUrl: 'project://fitness-ai/exercises/Jumping_Jacks',
+      sourceRevision: PROJECT_REVISION,
+      capabilities: capabilitiesFor('Jumping_Jacks'),
+    }),
+    Object.freeze({
+      schemaVersion: '1.0' as const,
+      id: 'High_Knees',
+      name: 'High Knees',
+      nameZh: '原地高抬腿',
+      aliases: Object.freeze([...(ALIASES.High_Knees ?? [])]),
+      category: 'cardio' as const,
+      categoryLabel: EXERCISE_CATEGORY_LABELS.cardio,
+      level: 'beginner' as const,
+      levelLabel: EXERCISE_LEVEL_LABELS.beginner,
+      force: null,
+      forceLabel: null,
+      mechanic: 'compound' as const,
+      mechanicLabel: EXERCISE_MECHANIC_LABELS.compound,
+      equipment: 'body only' as const,
+      equipmentLabel: EXERCISE_EQUIPMENT_LABELS['body only'],
+      primaryMuscles: Object.freeze(['quadriceps'] as const),
+      primaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.quadriceps] as const),
+      secondaryMuscles: Object.freeze(['calves', 'glutes', 'abdominals'] as const),
+      secondaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.calves, EXERCISE_MUSCLE_LABELS.glutes, EXERCISE_MUSCLE_LABELS.abdominals] as const),
+      instructions: Object.freeze([
+        'Stand upright with feet hip-width apart and torso tall.',
+        'Drive one knee rapidly up toward hip height while swinging the opposite arm.',
+        'Alternate legs briskly on the balls of your feet without leaning backward.',
+      ]),
+      instructionsZh: Object.freeze([
+        '直立站好，双脚与髋同宽，保持躯干挺直。',
+        '迅速将一侧膝盖向上抬至接近髋部高度，同时对侧手臂自然摆动。',
+        '前脚掌着地交替快速提膝，保持躯干稳定不后仰。',
+      ]),
+      instructionStatus: 'available' as const,
+      imageUrls: Object.freeze([] as string[]),
+      mediaRights: 'unverified' as const,
+      origin: 'project' as const,
+      sourceUrl: 'project://fitness-ai/exercises/High_Knees',
+      sourceRevision: PROJECT_REVISION,
+      capabilities: capabilitiesFor('High_Knees'),
+    }),
+    Object.freeze({
+      schemaVersion: '1.0' as const,
+      id: 'Butt_Kicks',
+      name: 'Butt Kicks',
+      nameZh: '后踢腿跑',
+      aliases: Object.freeze([...(ALIASES.Butt_Kicks ?? [])]),
+      category: 'cardio' as const,
+      categoryLabel: EXERCISE_CATEGORY_LABELS.cardio,
+      level: 'beginner' as const,
+      levelLabel: EXERCISE_LEVEL_LABELS.beginner,
+      force: null,
+      forceLabel: null,
+      mechanic: 'compound' as const,
+      mechanicLabel: EXERCISE_MECHANIC_LABELS.compound,
+      equipment: 'body only' as const,
+      equipmentLabel: EXERCISE_EQUIPMENT_LABELS['body only'],
+      primaryMuscles: Object.freeze(['hamstrings'] as const),
+      primaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.hamstrings] as const),
+      secondaryMuscles: Object.freeze(['calves', 'quadriceps'] as const),
+      secondaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.calves, EXERCISE_MUSCLE_LABELS.quadriceps] as const),
+      instructions: Object.freeze([
+        'Stand upright in a side or oblique camera view with torso slightly braced.',
+        'Jog in place while flexing each knee backward so the heel rises toward the glutes.',
+        'Alternate legs smoothly with a light midfoot bounce and steady rhythm.',
+      ]),
+      instructionsZh: Object.freeze([
+        '侧对或斜侧对镜头直立，收紧核心保持上身稳定。',
+        '原地轻快慢跑，交替向后屈膝使脚跟尽量靠近臀部。',
+        '前脚掌弹性落地，保持动作连贯与均匀节拍。',
+      ]),
+      instructionStatus: 'available' as const,
+      imageUrls: Object.freeze([] as string[]),
+      mediaRights: 'unverified' as const,
+      origin: 'project' as const,
+      sourceUrl: 'project://fitness-ai/exercises/Butt_Kicks',
+      sourceRevision: PROJECT_REVISION,
+      capabilities: capabilitiesFor('Butt_Kicks'),
+    }),
+    Object.freeze({
+      schemaVersion: '1.0' as const,
+      id: 'Wall_Sit',
+      name: 'Wall Sit',
+      nameZh: '靠墙静蹲',
+      aliases: Object.freeze([...(ALIASES.Wall_Sit ?? [])]),
+      category: 'strength' as const,
+      categoryLabel: EXERCISE_CATEGORY_LABELS.strength,
+      level: 'beginner' as const,
+      levelLabel: EXERCISE_LEVEL_LABELS.beginner,
+      force: 'static' as const,
+      forceLabel: EXERCISE_FORCE_LABELS.static,
+      mechanic: 'compound' as const,
+      mechanicLabel: EXERCISE_MECHANIC_LABELS.compound,
+      equipment: 'body only' as const,
+      equipmentLabel: EXERCISE_EQUIPMENT_LABELS['body only'],
+      primaryMuscles: Object.freeze(['quadriceps'] as const),
+      primaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.quadriceps] as const),
+      secondaryMuscles: Object.freeze(['glutes', 'calves'] as const),
+      secondaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.glutes, EXERCISE_MUSCLE_LABELS.calves] as const),
+      instructions: Object.freeze([
+        'Lean your back flat against a wall in a side view and step your feet forward.',
+        'Slide down until your thighs are roughly parallel to the floor and knees bend near 90 degrees.',
+        'Keep your torso upright against the wall and hold steadily toward your target duration.',
+      ]),
+      instructionsZh: Object.freeze([
+        '侧对镜头，背部平贴墙面站立，双脚向前迈出一步。',
+        '沿墙面缓慢下蹲至大腿接近水平、膝关节弯曲约九十度。',
+        '保持背部贴墙与呼吸平稳，持续静蹲至目标秒数。',
+      ]),
+      instructionStatus: 'available' as const,
+      imageUrls: Object.freeze([] as string[]),
+      mediaRights: 'unverified' as const,
+      origin: 'project' as const,
+      sourceUrl: 'project://fitness-ai/exercises/Wall_Sit',
+      sourceRevision: PROJECT_REVISION,
+      capabilities: capabilitiesFor('Wall_Sit'),
+    }),
+    Object.freeze({
+      schemaVersion: '1.0' as const,
+      id: 'Lying_Leg_Raise',
+      name: 'Lying Leg Raise',
+      nameZh: '地面仰卧举腿',
+      aliases: Object.freeze([...(ALIASES.Lying_Leg_Raise ?? [])]),
+      category: 'strength' as const,
+      categoryLabel: EXERCISE_CATEGORY_LABELS.strength,
+      level: 'intermediate' as const,
+      levelLabel: EXERCISE_LEVEL_LABELS.intermediate,
+      force: 'pull' as const,
+      forceLabel: EXERCISE_FORCE_LABELS.pull,
+      mechanic: 'isolation' as const,
+      mechanicLabel: EXERCISE_MECHANIC_LABELS.isolation,
+      equipment: 'body only' as const,
+      equipmentLabel: EXERCISE_EQUIPMENT_LABELS['body only'],
+      primaryMuscles: Object.freeze(['abdominals'] as const),
+      primaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.abdominals] as const),
+      secondaryMuscles: Object.freeze(['quadriceps'] as const),
+      secondaryMusclesZh: Object.freeze([EXERCISE_MUSCLE_LABELS.quadriceps] as const),
+      instructions: Object.freeze([
+        'Lie flat on your back in a side view with legs extended straight and lower back pressed into the mat.',
+        'Raise both straight legs together until they approach vertical above your hips.',
+        'Lower your legs slowly with control back toward the floor without arching your lower back.',
+      ]),
+      instructionsZh: Object.freeze([
+        '侧对镜头平躺于垫上，双腿并拢伸直，下背部贴紧地面。',
+        '保持双膝尽量伸直，腹部发力将双腿向上抬起至接近垂直地面。',
+        '控制节奏缓慢下放双腿还原，全程避免下腰悬空反弓。',
+      ]),
+      instructionStatus: 'available' as const,
+      imageUrls: Object.freeze([] as string[]),
+      mediaRights: 'unverified' as const,
+      origin: 'project' as const,
+      sourceUrl: 'project://fitness-ai/exercises/Lying_Leg_Raise',
+      sourceRevision: PROJECT_REVISION,
+      capabilities: capabilitiesFor('Lying_Leg_Raise'),
     }),
   ]);
 }

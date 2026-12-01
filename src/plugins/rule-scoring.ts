@@ -10,6 +10,7 @@ import {
 } from '../contracts.ts';
 import type { HeuristicTechniqueStandard } from '../exercise-contracts.ts';
 import { describeFormLevel, evaluateFitnessBenchmark } from '../fitness-benchmarks.ts';
+import { getMotionRule } from '../motion-rules.ts';
 import type { SupportedExercise } from '../vision-contracts.ts';
 
 function round(value: number): number {
@@ -20,17 +21,12 @@ function dimension(key: DimensionKey, label: string, value: number, weight: numb
   return Object.freeze({ key, label, value, weight, points: round(value * weight) });
 }
 
+const DEFAULT_LABELS: Readonly<Record<DimensionKey, string>> = Object.freeze({
+  completion: '可评估次数完成度', rangeOfMotion: '动作幅度', stability: '稳定性', tempo: '节奏',
+});
+
 function labelsFor(standard: HeuristicTechniqueStandard): Readonly<Record<DimensionKey, string>> {
-  if (standard.motionExercise === 'plank') {
-    return { completion: '支撑时长完成度', rangeOfMotion: '姿态标准度', stability: '稳定性', tempo: '单次持续时长' };
-  }
-  if (standard.motionExercise === 'balance') {
-    return { completion: '平衡时长完成度', rangeOfMotion: '姿态标准度', stability: '平衡稳定性', tempo: '单次持续时长' };
-  }
-  if (standard.motionExercise === 'sit-and-reach') {
-    return { completion: '可评估次数完成度', rangeOfMotion: '前屈幅度', stability: '静态稳定性', tempo: '保持时长' };
-  }
-  return { completion: '可评估次数完成度', rangeOfMotion: '动作幅度', stability: '稳定性', tempo: '节奏' };
+  return getMotionRule(standard.motionExercise)?.scoring.dimensionLabels ?? DEFAULT_LABELS;
 }
 
 function synthesizeFallbackFindings(
@@ -39,9 +35,10 @@ function synthesizeFallbackFindings(
   stabilityValue: number,
 ): readonly MovementFinding[] {
   const items: MovementFinding[] = [];
+  const rule = getMotionRule(exercise);
   if (rangeValue < 0.8) {
     const severity = rangeValue < 0.6 ? 'clear' as const : 'mild' as const;
-    const byExercise: Readonly<Record<SupportedExercise, { code: string; summary: string; tip: string }>> = {
+    const byExercise: Partial<Record<SupportedExercise, { code: string; summary: string; tip: string }>> = {
       squat: { code: 'squat-shallow-depth', summary: '下蹲幅度偏浅', tip: '膝盖不疼的前提下，可以试着再蹲深一点。' },
       'push-up': { code: 'push-up-shallow-depth', summary: '俯卧撑下放还不够深', tip: '手肘多弯一点让胸口更贴近地面，吃力可先从跪姿练起。' },
       crunch: { code: 'crunch-shallow-lift', summary: '卷腹抬起幅度偏小', tip: '用腹部发力把上背卷离地面，别只用脖子发力。' },
@@ -51,12 +48,16 @@ function synthesizeFallbackFindings(
       'sit-and-reach': { code: 'sit-and-reach-short-reach', summary: '前屈拉伸幅度还可以再舒展一点', tip: '双腿伸直呼气慢推，切忌猛冲弹振；准确厘米数请以体测仪为准。' },
       balance: { code: 'balance-torso-tilt', summary: '单脚站立姿态有些歪斜', tip: '支撑腿站直、另一只脚清晰离地，目光盯住前方固定点。' },
     };
-    const spec = byExercise[exercise];
+    const spec = byExercise[exercise] ?? {
+      code: `${exercise}-range`,
+      summary: `${rule?.nameZh ?? exercise}动作幅度偏小`,
+      tip: rule?.advice.range ?? '在身体舒适可控范围内把动作做完整。',
+    };
     items.push(Object.freeze({ code: spec.code, severity, summary: spec.summary, tip: spec.tip }));
   }
   if (stabilityValue < 0.8) {
     const severity = stabilityValue < 0.65 ? 'clear' as const : 'mild' as const;
-    const byExercise: Readonly<Record<SupportedExercise, { code: string; summary: string; tip: string }>> = {
+    const byExercise: Partial<Record<SupportedExercise, { code: string; summary: string; tip: string }>> = {
       squat: { code: 'squat-sway', summary: '下蹲过程身体有些晃动', tip: '双脚踩稳、放慢速度，把每一下做稳。' },
       'push-up': { code: 'push-up-alignment', summary: '俯卧撑身体不够稳', tip: '全程收紧腰腹和臀部，身体尽量像平板一样上下移动。' },
       crunch: { code: 'crunch-sway', summary: '卷腹起落过程有点借力晃动', tip: '放慢下落速度，用腹部稳稳控制身体。' },
@@ -66,7 +67,11 @@ function synthesizeFallbackFindings(
       'sit-and-reach': { code: 'sit-and-reach-bouncing', summary: '前屈保持时有些晃动或弹振', tip: '伸到最远后稳稳停住 2 秒以上，别一顿一顿往前弹。' },
       balance: { code: 'balance-sway', summary: '单脚站立晃动较明显', tip: '微收核心并把重心稳在支撑脚掌中间。' },
     };
-    const spec = byExercise[exercise];
+    const spec = byExercise[exercise] ?? {
+      code: `${exercise}-stability`,
+      summary: `${rule?.nameZh ?? exercise}稳定性偏弱`,
+      tip: rule?.advice.stability ?? '先放慢速度，把每一下控制稳。',
+    };
     items.push(Object.freeze({ code: spec.code, severity, summary: spec.summary, tip: spec.tip }));
   }
   return Object.freeze(items);

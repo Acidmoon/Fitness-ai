@@ -167,8 +167,32 @@ function resolveBand(exercise: SupportedExercise, context: BenchmarkContext): Th
           basis: '校园跳绳耐力参考',
           note: '视频按身体起跳节律计数，正式测试以一分钟过绳次数为准。',
         };
+    case 'pull-up':
+      if (isMale) {
+        return {
+          pass: isUpper ? 11 : 10,
+          good: isUpper ? 16 : 15,
+          excellent: isUpper ? 18 : 17,
+          unit: 'repetitions',
+          basis: '国家学生体质健康标准（大学男生引体向上参考）',
+          note: '按单次视频有效拉升次数对照，正式体测以标准正握过杠计数为准。',
+        };
+      }
+      return undefined;
+    case 'knee-push-up':
+      return !isMale
+        ? {
+          pass: 15,
+          good: 21,
+          excellent: 30,
+          unit: 'repetitions',
+          basis: '大学生上肢耐力参考',
+          note: '参考 20–29 岁连续跪姿俯卧撑区间。',
+        }
+        : undefined;
     case 'sit-and-reach':
-      // Never fabricate physical centimeter grades from monocular 2D video.
+    default:
+      // Never fabricate physical centimeter or uncalibrated grades from monocular 2D video.
       return undefined;
   }
 }

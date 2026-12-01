@@ -131,8 +131,8 @@ export function jsonResponse(status: number, body: unknown): HttpResponse;
 | 字段 | 类型 | 必填 | 约束 |
 | --- | --- | --- | --- |
 | `path` | string | 是 | 服务器本地视频路径；相对 `FITNESS_VIDEO_ROOT` 或绝对路径；解析后（含符号链接解析）必须仍在 `FITNESS_VIDEO_ROOT` 内 |
-| `exercise` | `"squat" \| "push-up" \| "crunch" \| "sit-up" \| "plank" \| "jump-rope" \| "sit-and-reach" \| "balance"` | 是 | 8 项支持的视频分析动作 |
-| `targetRepetitions` | integer | 是 | 1–10000（周期/前屈动作表示目标次数，`plank`/`balance` 表示目标保持秒数） |
+| `exercise` | `SupportedExercise`（22 项校园动作，见 [campus-rules.json](../src/data/motion-rules/campus-rules.json)） | 是 | 22 项支持的校园视频分析动作 |
+| `targetRepetitions` | integer | 是 | 1–10000（周期/振荡/前屈动作表示目标次数，`plank`/`side-plank`/`balance`/`wall-sit` 表示目标保持秒数） |
 | `sessionId` | string | 否 | 1–128 字符，默认服务端生成 |
 | `sampleFps` | integer | 否 | 1–30，默认 10 |
 

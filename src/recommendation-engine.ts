@@ -155,7 +155,7 @@ const CAMPUS_CORE_IDS = {
 const GOAL_POOL_IDS: Readonly<Record<StudentFitnessProfile['goal'], readonly string[]>> = Object.freeze({
   'campus-test': ['Sit-Up', 'Pushups', 'Sit_And_Reach', 'Plank', 'Bodyweight_Squat', 'Rope_Jumping', 'Single_Leg_Balance'],
   'fat-loss': ['Rope_Jumping', 'Bodyweight_Squat', 'Pushups', 'Plank', 'Air_Bike', 'Inchworm'],
-  strength: ['Bodyweight_Squat', 'Pushups', 'Plank', 'Butt_Lift_Bridge', 'Pullups', 'Incline_Push-Up'],
+  strength: ['Bodyweight_Squat', 'Pushups', 'Plank', 'Butt_Lift_Bridge', 'Pullups', 'Knee_Pushups'],
   flexibility: ['Sit_And_Reach', '90_90_Hamstring', 'Standing_Hip_Circles', 'Inchworm', 'Lower_Back_Curl', 'Superman'],
   maintain: ['Bodyweight_Squat', 'Plank', 'Pushups', 'Sit_And_Reach', 'Single_Leg_Balance', 'Butt_Lift_Bridge'],
 });
@@ -180,7 +180,7 @@ const DISCOMFORT_EXCLUDED_MUSCLES: Readonly<Record<DiscomfortArea, ReadonlySet<E
 const DISCOMFORT_EXCLUDED_IDS: Readonly<Record<DiscomfortArea, ReadonlySet<string>>> = Object.freeze({
   knee: new Set(['Bodyweight_Squat', 'Rope_Jumping', 'Knee_Tuck_Jump', 'Double_Leg_Butt_Kick']),
   'lower-back': new Set(['Sit-Up', 'Superman', 'Plank', 'Sit_And_Reach']),
-  shoulder: new Set(['Pushups', 'Incline_Push-Up', 'Plank', 'Pullups', 'Chin-Up']),
+  shoulder: new Set(['Pushups', 'Knee_Pushups', 'Plank', 'Pullups', 'Chin-Up']),
   wrist: new Set(['Pushups', 'Incline_Push-Up', 'Inchworm']),
   ankle: new Set(['Rope_Jumping', 'Single_Leg_Balance', 'Knee_Tuck_Jump']),
 });

@@ -759,18 +759,24 @@ test('deleting a workout returns 204 and a second delete is a 404', async () => 
   }
 });
 
-/* ---------------- 8 项多动作评估与动作库路由 ---------------- */
+/* ---------------- 22 项校园动作评估与动作库路由 ---------------- */
 
-test('exercises routes expose all 8 AI-scored exercises and their standards cleanly', async () => {
+test('exercises routes expose all 22 campus AI-scored exercises and their standards cleanly', async () => {
   const server = await start();
   try {
     const listed = await fetch(`${server.base}/api/exercises?technique=heuristic`);
     assert.equal(listed.status, 200);
     const page = await json(listed);
-    assert.equal(page.total, 8);
+    assert.equal(page.total, 22);
     assert.deepEqual(
       page.items.map((item: { id: string }) => item.id).sort(),
-      ['Bodyweight_Squat', 'Crunches', 'Plank', 'Pushups', 'Rope_Jumping', 'Single_Leg_Balance', 'Sit-Up', 'Sit_And_Reach'],
+      [
+        'Arm_Circles', 'Bodyweight_Squat', 'Bodyweight_Walking_Lunge', 'Butt_Kicks', 'Butt_Lift_Bridge',
+        'Crunches', 'Freehand_Jump_Squat', 'High_Knees', 'Jumping_Jacks', 'Knee_Pushups',
+        'Lying_Leg_Raise', 'Mountain_Climbers', 'Plank', 'Pullups', 'Pushups',
+        'Rope_Jumping', 'Side_Bridge', 'Single_Leg_Balance', 'Sit-Up', 'Sit_And_Reach',
+        'Superman', 'Wall_Sit',
+      ],
     );
 
     const reachStd = await fetch(`${server.base}/api/exercises/${encodeURIComponent('坐位体前屈')}/standard`);
