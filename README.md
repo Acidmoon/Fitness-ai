@@ -7,9 +7,13 @@
 本地视频 → 文件接收 → MoveNet 骨架识别 → 动作分析 → 输入校验 → 评分 → 建议 → JSON 输出
 ```
 
-运行时只负责插件装载与生命周期。骨架识别、动作分析、评分、建议、文件入口和证据保存分别由插件提供。当前支持 **8 种动作**的视频分析与未标定演示质量评分，运动类型由调用方指定：`squat`（深蹲）、`push-up`（俯卧撑）、`crunch`（卷腹）、`sit-up`（仰卧起坐）、`plank`（平板支撑，静态支撑，目标单位秒）、`jump-rope`（跳绳）、`sit-and-reach`（坐位体前屈，侧面坐姿前屈保持）、`balance`（单脚站立平衡测试，静态支撑，目标单位秒）。
+运行时只负责插件装载与生命周期。骨架识别、动作分析、评分、建议、文件入口和证据保存分别由插件提供。当前支持 **22 种校园高频自重、热身与体测动作** 的结构化视频分析与未标定演示质量评分，全部规则集中在声明式规则表 [campus-rules.json](src/data/motion-rules/campus-rules.json)：
 
-另已接入包含 **878 个动作**（876 项固定版本社区目录 [free-exercise-db](https://github.com/yuhonas/free-exercise-db) + 2 项项目自定义校园体测条目 `Sit_And_Reach` / `Single_Leg_Balance`）的完整离线动作库插件。全部条目可查询动作说明、来源和评分能力，支持调用方指定训练目标的完成度评分；其中 8 项关联现有未标定演示质量规则，其余 870 项明确返回质量标准尚不可用。社区目录与项目演示规则均不是官方体测评分标准。来源比较、许可与完整接口见 [动作库说明](docs/exercise-library.md)。
+- **校园体测（8 项）**：`squat`（徒手深蹲）、`push-up`（标准俯卧撑）、`knee-push-up`（跪姿俯卧撑）、`sit-up`（仰卧起坐）、`pull-up`（引体向上）、`jump-rope`（跳绳）、`sit-and-reach`（坐位体前屈）、`balance`（单脚站立平衡测试，目标单位秒）。
+- **热身与有氧激活（6 项）**：`jumping-jack`（开合跳）、`high-knees`（原地高抬腿）、`butt-kicks`（后踢腿跑）、`arm-circles`（手臂绕环）、`lunge`（弓步蹲）、`mountain-climber`（登山跑）。
+- **自重力量与核心（8 项）**：`crunch`（卷腹）、`plank`（平板支撑，秒）、`side-plank`（侧平板支撑，秒）、`glute-bridge`（徒手臀桥）、`leg-raise`（地面仰卧举腿）、`wall-sit`（靠墙静蹲，秒）、`jump-squat`（徒手深蹲跳）、`superman`（超人式背伸展）。
+
+动作库插件现已收窄为 **167 项校园自重、热身与体测精选离线目录**（从固定版本社区目录 [free-exercise-db](https://github.com/yuhonas/free-exercise-db) 筛选出的 159 项纯自重/热身/拉伸/单双杠/跳绳条目，剔除全部哑铃、杠铃、绳索、固定器械、举重与力量举条目 + 8 项项目自定义校园条目），全部条目具备完整离线中文本地化并支持调用方目标完成度评分；其中 22 项关联结构化启发式质量规则，其余 145 项明确返回质量标准尚不可用。社区目录与项目演示规则均不是官方体测评分标准。来源比较、许可与完整接口见 [动作库说明](docs/exercise-library.md)。
 
 ## 动作目录与评分标准
 
@@ -22,11 +26,11 @@ pnpm start exercises standard squat
 pnpm start exercises score-goal examples/exercise-goal.json
 ```
 
-最后一条输出目标完成度 **80 / 100**，`scoreKind` 为 `goal-completion`，`techniqueScore` 为空。此分数只表示所报告的 8 次占目标 10 次的比例。目标与观测可以使用次、秒或米，同一请求单位相同，由调用方选择适合训练方案的单位；不会把动作目录当成已经支持 876 项视频分析。
+最后一条输出目标完成度 **80 / 100**，`scoreKind` 为 `goal-completion`，`techniqueScore` 为空。此分数只表示所报告的 8 次占目标 10 次的比例。目标与观测可以使用次、秒或米，同一请求单位相同，由调用方选择适合训练方案的单位；不会把动作目录当成已经支持全部 167 项视频分析。
 
-其他插件声明 `static inject = ['fitnessExercises']` 后，可调用 `manifest()`、`list(query)`、`get(idOrAlias)`、`getStandard(idOrAlias)` 和 `scoreGoal(value)`。服务契约见 [exercise-contracts.ts](src/exercise-contracts.ts)，跨端请求标准见 [exercise-goal.schema.json](schemas/exercise-goal.schema.json)，完整输入示例见 [exercise-goal.json](examples/exercise-goal.json)。`squat` / `深蹲` → `Bodyweight_Squat`，`push-up` / `俯卧撑` → `Pushups`，`crunch` / `卷腹` → `Crunches`，`sit-up` / `仰卧起坐` → `Sit-Up`，`plank` / `平板支撑` → `Plank`，`jump-rope` / `跳绳` → `Rope_Jumping`；`sit-and-reach` / `坐位体前屈` → `Sit_And_Reach`（`origin: "project"`），`balance` / `单脚站立平衡测试` → `Single_Leg_Balance`（`origin: "project"`）；不将器械变体自动等同。
+其他插件声明 `static inject = ['fitnessExercises']` 后，可调用 `manifest()`、`list(query)`、`get(idOrAlias)`、`getStandard(idOrAlias)` 和 `scoreGoal(value)`。服务契约见 [exercise-contracts.ts](src/exercise-contracts.ts)，跨端请求标准见 [exercise-goal.schema.json](schemas/exercise-goal.schema.json)，完整输入示例见 [exercise-goal.json](examples/exercise-goal.json)。22 项校园动作的别名、推荐机位、原语参数、评分权重与建议文案统一定义在 [campus-rules.json](src/data/motion-rules/campus-rules.json)，由 [motion-rules.ts](src/motion-rules.ts) 启动校验加载。
 
-目录固定提交和 SHA-256，启动时不联网。上游 5 项缺少步骤、2 项含空步骤，输出分别标记 `missing`、`partial`。原文与缺失状态均保留。媒体权利尚未核实，本次仅保留固定提交的图片引用并标记 `mediaRights: "unverified"`，不打包图片文件。
+目录固定提交和 SHA-256，启动时不联网。精选后的 159 项上游条目中，`Side_Bridge`、`Side_Jackknife` 缺少上游步骤，输出保留原文并标记 `missing`。媒体权利尚未核实，本次仅保留固定提交的图片引用并标记 `mediaRights: "unverified"`，不打包图片文件。
 
 ## 运行 JSON 示例
 
@@ -80,7 +84,7 @@ pnpm start video "C:\videos\push-up.mp4" --exercise push-up --target 5
 
 - `FITNESS_PYTHON`：执行识别工作者的 Python 可执行文件；未设置时使用 `python`（Windows）或 `python3`。
 - `FITNESS_MOVENET_MODEL`：可选模型路径；默认使用项目自带模型。当前适配器要求相同的 Lightning 张量接口。
-- `--exercise`、`--target`：必填。`--exercise` 取 `squat` / `push-up` / `crunch` / `sit-up` / `plank` / `jump-rope` / `sit-and-reach` / `balance`；`--target` 对周期与前屈动作是目标次数，对 `plank` 与 `balance` 是目标保持秒数；目标不是人工标注的真实次数或体测合格线。
+- `--exercise`、`--target`：必填。`--exercise` 取 [campus-rules.json](src/data/motion-rules/campus-rules.json) 中声明的 22 项校园动作之一；`--target` 对周期/振荡/前屈动作是目标次数，对 `plank`/`side-plank`/`balance`/`wall-sit` 四项静态保持动作是目标保持秒数；目标不是人工标注的真实次数或体测合格线。
 - `--sample-fps`：默认 10，允许 1–30；动作分析建议使用 10 或以上。低频采样可能无法满足动作连续性要求。
 - `--session`：可选会话标识；默认生成 UUID。
 - `--artifacts`：可选的**新目录**，保存中间证据，拒绝覆盖同名文件。

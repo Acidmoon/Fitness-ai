@@ -4,23 +4,20 @@
 
 ## 选择结果
 
-当前使用社区项目 [free-exercise-db](https://github.com/yuhonas/free-exercise-db) 的完整文本目录，封装为一个 Cordis `ExerciseLibraryPlugin`，提供 `fitnessExercises` 服务。固定到提交 [`79ca7b47d77cd5a6dd7a50440e9f0bf24da6a142`](https://github.com/yuhonas/free-exercise-db/commit/79ca7b47d77cd5a6dd7a50440e9f0bf24da6a142)，实际解析得到 **876 个独立条目**，不是从 README 的“800+”推定数量。
+当前校园精选目录由两部分组成，共 **167 项纯校园自重、热身与体测动作**，封装在 Cordis `ExerciseLibraryPlugin`（`fitnessExercises`）中：
 
-未找到同时满足“覆盖绝大多数锻炼动作、官方权威背书、可自由分发、每项已有机器可执行评分标准”的单一来源。该目录覆盖大量常见力量、器械、自重、拉伸和部分有氧动作，但没有覆盖率分母，不能声称覆盖全部或绝大多数运动。它没有体育组织背书，也不是学校体测标准或临床评价标准。
+1. **社区自重子集（159 项）**：源自固定提交 [`79ca7b47d77cd5a6dd7a50440e9f0bf24da6a142`](https://github.com/yuhonas/free-exercise-db/commit/79ca7b47d77cd5a6dd7a50440e9f0bf24da6a142) 的 [free-exercise-db](https://github.com/yuhonas/free-exercise-db)，已剔除全部非校园健身房器械（杠铃、哑铃、绳索、固定器械、壶铃、力量举、举重、大力士、攀绳及垫凳/健身球变体），保留徒手自重、操场单双杠、跳绳及动态热身/拉伸条目，并完成全量离线中文本地化（`zh-cn.json`）。
+2. **项目自定义校园条目（8 项，`origin: "project"`）**：补齐上游缺失的校园高频体测与热身动作：`Sit_And_Reach`（坐位体前屈）、`Single_Leg_Balance`（单脚站立平衡）、`Knee_Pushups`（跪姿俯卧撑）、`Jumping_Jacks`（开合跳）、`High_Knees`（原地高抬腿）、`Butt_Kicks`（后踢腿跑）、`Wall_Sit`（靠墙静蹲）、`Lying_Leg_Raise`（地面仰卧举腿）。
 
-选择它作为第一版目录，是因为其结构化 JSON 可以固定版本、完整离线使用，且项目对文本数据声明 Unlicense；不以其教学文字推导角度或质量评分阈值。wger 的多语描述和逐条许可适合作为后续单独的来源适配插件，本次未混合两套标识和许可。
-
-| 类别 | 条目数 |
+| 上游子集类别 | 条目数 |
 | --- | ---: |
-| strength | 584 |
-| stretching | 123 |
-| plyometrics | 61 |
-| powerlifting | 38 |
-| olympic weightlifting | 35 |
-| strongman | 21 |
-| cardio | 14 |
+| stretching（热身与拉伸） | 83 |
+| strength（自重与单双杠力量） | 55 |
+| plyometrics（爆发与跳跃） | 19 |
+| cardio（有氧） | 2 |
+| powerlifting / olympic weightlifting / strongman | 0（已按校园定位剔除） |
 
-原始文件 [exercises.json](../src/data/free-exercise-db/exercises.json) 原样保留；SHA-256 为 `5bb747e3fc658f095a60dcbf6d53c96627acdcc6ffb6fffde86f7e26995d40bf`，来源记录见 [manifest.json](../src/data/free-exercise-db/manifest.json)。
+精简后的上游文件 [exercises.json](../src/data/free-exercise-db/exercises.json) 的 SHA-256 为 `686e2200fe6bb461f0b608cf22cfa6a4f34f40ae026be7b43cb3fe634421b6b0`，来源记录见 [manifest.json](../src/data/free-exercise-db/manifest.json)。结构化动作质量规则（共 **22 项**）统一保存在 [campus-rules.json](../src/data/motion-rules/campus-rules.json)，由 [motion-rules.ts](../src/motion-rules.ts) 启动校验加载。全部 22 项仍标记 `validation: "uncalibrated"`，后续需结合校园真实视频人工真值进行标定与相关性检验。
 
 ## 候选来源与适用范围
 
