@@ -384,6 +384,39 @@ test('changing the password revokes other sessions but keeps the current one', a
   }
 });
 
+test('resetting the password unlocks the account, revokes all sessions, and rejects unknown identities', async () => {
+  const { ctx } = await start({ maxAttempts: 2 });
+  try {
+    const first = await ctx.fitnessAuth.register(register());
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(
+        ctx.fitnessAuth.login({ schemaVersion: '1.0', identity: { provider: 'email', subject: 'user@example.com' }, password: 'wrong password!!' }),
+      );
+    }
+    await assert.rejects(
+      ctx.fitnessAuth.login({ schemaVersion: '1.0', identity: { provider: 'email', subject: 'user@example.com' }, password: 'correct horse battery' }),
+      (error: unknown) => error instanceof FitnessError && error.code === 'AUTH_LOCKED',
+    );
+    await assert.rejects(
+      ctx.fitnessAuth.resetPassword({ schemaVersion: '1.0', identity: { provider: 'email', subject: 'nobody@example.com' }, newPassword: 'brand new password' }),
+      (error: unknown) => error instanceof FitnessError && error.code === 'AUTH_INVALID_CREDENTIALS',
+    );
+    await ctx.fitnessAuth.resetPassword({ schemaVersion: '1.0', identity: { provider: 'email', subject: 'user@example.com' }, newPassword: 'brand new password' });
+    await assert.rejects(
+      ctx.fitnessAuth.authenticate(first.token),
+      (error: unknown) => error instanceof FitnessError && error.code === 'AUTH_UNAUTHENTICATED',
+    );
+    await assert.rejects(
+      ctx.fitnessAuth.login({ schemaVersion: '1.0', identity: { provider: 'email', subject: 'user@example.com' }, password: 'correct horse battery' }),
+      (error: unknown) => error instanceof FitnessError && error.code === 'AUTH_INVALID_CREDENTIALS',
+    );
+    const reopened = await ctx.fitnessAuth.login({ schemaVersion: '1.0', identity: { provider: 'email', subject: 'user@example.com' }, password: 'brand new password' });
+    assert.match(reopened.token, /^[A-Za-z0-9_-]{43}$/);
+  } finally {
+    await ctx.fiber.dispose();
+  }
+});
+
 test('a duplicate identity is a conflict, and client-supplied tenant fields are rejected', async () => {
   const { ctx } = await start();
   try {

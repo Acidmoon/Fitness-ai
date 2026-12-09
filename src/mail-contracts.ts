@@ -19,9 +19,12 @@ export interface FitnessMailer {
   sendMail(message: MailMessage): Promise<void>;
 }
 
-export type EmailVerificationPurpose = 'register';
+export type EmailVerificationPurpose = 'register' | 'reset-password';
 
-export const EMAIL_VERIFICATION_PURPOSES: readonly EmailVerificationPurpose[] = Object.freeze(['register']);
+export const EMAIL_VERIFICATION_PURPOSES: readonly EmailVerificationPurpose[] = Object.freeze([
+  'register',
+  'reset-password',
+]);
 export const EMAIL_VERIFICATION_CODE_LENGTH = 6 as const;
 
 export interface AuthPublicConfig {

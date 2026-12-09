@@ -97,22 +97,34 @@ function hashCode(salt: Buffer, purpose: EmailVerificationPurpose, email: string
     .digest();
 }
 
-function buildVerificationEmail(code: string, ttlMinutes: number): { subject: string; text: string; html: string } {
-  const subject = '【体适能管家】注册邮箱验证码';
+function buildVerificationEmail(
+  purpose: EmailVerificationPurpose,
+  code: string,
+  ttlMinutes: number,
+): { subject: string; text: string; html: string } {
+  const isReset = purpose === 'reset-password';
+  const subject = isReset ? '【体适能管家】重置密码验证码' : '【体适能管家】注册邮箱验证码';
+  const title = isReset ? '体适能管家 · 重置密码验证' : '体适能管家 · 邮箱验证';
+  const actionText = isReset
+    ? '您正在重置「体适能管家」账号的登录密码'
+    : '您正在注册「体适能管家」账号';
+  const tailText = isReset
+    ? '如果这不是您本人的操作，请勿泄露此验证码并尽快检查账号安全。'
+    : '如果这不是您本人的操作，请忽略此邮件。';
   const text = [
     '您好！',
     '',
-    `您正在注册「体适能管家」账号，本次邮箱验证码为：${code}`,
+    `${actionText}，本次邮箱验证码为：${code}`,
     `验证码在 ${ttlMinutes} 分钟内有效，请勿泄露给他人。`,
     '',
-    '如果这不是您本人的操作，请忽略此邮件。',
+    tailText,
   ].join('\n');
   const html = [
     '<div style="font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;max-width:480px;margin:0 auto;padding:24px;color:#1f2937;">',
-    '<h2 style="margin:0 0 12px;font-size:20px;color:#0f766e;">体适能管家 · 邮箱验证</h2>',
-    '<p style="margin:0 0 16px;font-size:14px;line-height:1.6;">您正在注册「体适能管家」账号，请在应用内输入以下 6 位验证码：</p>',
+    `<h2 style="margin:0 0 12px;font-size:20px;color:#0f766e;">${title}</h2>`,
+    `<p style="margin:0 0 16px;font-size:14px;line-height:1.6;">${actionText}，请在应用内输入以下 6 位验证码：</p>`,
     `<div style="font-size:32px;font-weight:700;letter-spacing:8px;text-align:center;padding:16px 20px;background:#f0fdfa;border:1px solid #99f6e4;border-radius:12px;color:#0f766e;margin:16px 0;">${code}</div>`,
-    `<p style="margin:16px 0 0;font-size:13px;color:#6b7280;">验证码将在 <strong>${ttlMinutes} 分钟</strong>内有效，且仅可使用一次。如非本人操作请忽略本邮件。</p>`,
+    `<p style="margin:16px 0 0;font-size:13px;color:#6b7280;">验证码将在 <strong>${ttlMinutes} 分钟</strong>内有效，且仅可使用一次。${tailText}</p>`,
     '</div>',
   ].join('');
   return { subject, text, html };
@@ -222,7 +234,7 @@ export class EmailVerificationPlugin extends Service implements FitnessEmailVeri
     const code = String(randomInt(100_000, 1_000_000));
     const salt = randomBytes(16);
     const digest = hashCode(salt, purpose, email, code);
-    const content = buildVerificationEmail(code, this.ttlMinutes);
+    const content = buildVerificationEmail(purpose, code, this.ttlMinutes);
 
     await mailer.sendMail({
       to: email,

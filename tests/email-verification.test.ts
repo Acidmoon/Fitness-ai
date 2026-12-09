@@ -52,6 +52,7 @@ class CaptureMailerPlugin extends Service implements FitnessMailer {
 class StubAuthPlugin extends Service implements FitnessAuth {
   static provide = 'fitnessAuth';
   readonly registered: unknown[] = [];
+  readonly resetCalls: unknown[] = [];
 
   constructor(ctx: Context) {
     super(ctx, 'fitnessAuth');
@@ -86,6 +87,9 @@ class StubAuthPlugin extends Service implements FitnessAuth {
   async authenticate(): Promise<AuthPrincipal> { throw new FitnessError('AUTH_UNAUTHENTICATED', '无效'); }
   async logout(): Promise<void> {}
   async changePassword(): Promise<void> {}
+  async resetPassword(value: unknown): Promise<void> {
+    this.resetCalls.push(value);
+  }
   async revokeAll(): Promise<number> { return 0; }
 }
 
@@ -335,7 +339,106 @@ test('HTTP routes /api/auth/config, /api/auth/email-code, and /api/auth/register
       }),
     });
     assert.equal(regRes.status, 201);
+
+    // Password reset requires mailer to be enabled
+    const resetNoMailer = await fetch(`${optional.base}/api/auth/password/reset`, {
+      method: 'POST',
+      body: JSON.stringify({
+        identity: { provider: 'email', subject: 'bob@example.com' },
+        verificationCode: '123456',
+        newPassword: 'new-long-password',
+      }),
+    });
+    assert.equal(resetNoMailer.status, 503);
+    assert.equal((await resetNoMailer.json() as { error: { code: string } }).error.code, 'AUTH_EMAIL_UNAVAILABLE');
   } finally {
     await optional.ctx.fiber.dispose();
+  }
+});
+
+test('POST /api/auth/password/reset enforces reset-password code purpose and preserves code on invalid password', async () => {
+  const ctx = createRuntime();
+  try {
+    await ctx.plugin(FixturePosePlugin).await();
+    await mountPlugins(ctx, [
+      VideoAssessmentPlugin, AssessmentPlugin, LocalFilePlugin, JointMotionPlugin, JsonArtifactsPlugin,
+      WorkoutInputPlugin, RuleScoringPlugin, RuleAdvicePlugin, ExerciseLibraryPlugin,
+    ]);
+    await ctx.plugin(StubUsersPlugin).await();
+    await ctx.plugin(StubAuthPlugin).await();
+    await ctx.plugin(CaptureMailerPlugin).await();
+    await ctx.plugin(EmailVerificationPlugin, { requireEmailCode: true, cooldownSeconds: 60, ttlMinutes: 10 }).await();
+    let address: { host: string; port: number } | undefined;
+    await ctx.plugin(HttpApiPlugin, { port: 0, onListening: value => { address = value; } }).await();
+    assert.ok(address);
+    const base = `http://127.0.0.1:${address.port}`;
+    const mailer = ctx.fitnessMailer as unknown as CaptureMailerPlugin;
+    const authStub = ctx.fitnessAuth as unknown as StubAuthPlugin;
+
+    // Register code cannot be used to reset password
+    const regCodeRes = await fetch(`${base}/api/auth/email-code`, {
+      method: 'POST',
+      body: JSON.stringify({ email: 'carol@example.com', purpose: 'register' }),
+    });
+    assert.equal(regCodeRes.status, 200);
+    const regCode = mailer.lastCode();
+
+    const wrongPurposeRes = await fetch(`${base}/api/auth/password/reset`, {
+      method: 'POST',
+      body: JSON.stringify({
+        identity: { provider: 'email', subject: 'carol@example.com' },
+        verificationCode: regCode,
+        newPassword: 'new-valid-password',
+      }),
+    });
+    assert.equal(wrongPurposeRes.status, 400);
+    assert.equal((await wrongPurposeRes.json() as { error: { code: string } }).error.code, 'AUTH_CODE_INVALID');
+
+    // Request reset-password code
+    const resetCodeRes = await fetch(`${base}/api/auth/email-code`, {
+      method: 'POST',
+      body: JSON.stringify({ email: 'carol@example.com', purpose: 'reset-password' }),
+    });
+    assert.equal(resetCodeRes.status, 200);
+    assert.match(mailer.sent.at(-1)!.subject, /重置密码/);
+    const resetCode = mailer.lastCode();
+
+    // Short password fails with 400 without consuming the reset code
+    const shortPwdRes = await fetch(`${base}/api/auth/password/reset`, {
+      method: 'POST',
+      body: JSON.stringify({
+        identity: { provider: 'email', subject: 'carol@example.com' },
+        verificationCode: resetCode,
+        newPassword: 'short',
+      }),
+    });
+    assert.equal(shortPwdRes.status, 400);
+    assert.equal((await shortPwdRes.json() as { error: { code: string } }).error.code, 'INVALID_ARGUMENTS');
+
+    // Same code still works with valid password
+    const okRes = await fetch(`${base}/api/auth/password/reset`, {
+      method: 'POST',
+      body: JSON.stringify({
+        identity: { provider: 'email', subject: 'carol@example.com' },
+        verificationCode: resetCode,
+        newPassword: 'fresh-strong-password',
+      }),
+    });
+    assert.equal(okRes.status, 204);
+    assert.equal(authStub.resetCalls.length, 1);
+
+    // Code is single-use
+    const replayRes = await fetch(`${base}/api/auth/password/reset`, {
+      method: 'POST',
+      body: JSON.stringify({
+        identity: { provider: 'email', subject: 'carol@example.com' },
+        verificationCode: resetCode,
+        newPassword: 'another-strong-password',
+      }),
+    });
+    assert.equal(replayRes.status, 400);
+    assert.equal((await replayRes.json() as { error: { code: string } }).error.code, 'AUTH_CODE_INVALID');
+  } finally {
+    await ctx.fiber.dispose();
   }
 });

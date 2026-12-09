@@ -406,6 +406,7 @@ class FakeAuthPlugin extends Service implements FitnessAuth {
   async login(): Promise<AuthSession> { throw new Error('not implemented'); }
   async logout(): Promise<void> {}
   async changePassword(): Promise<void> {}
+  async resetPassword(): Promise<void> {}
   async revokeAll(): Promise<number> { return 0; }
   async authenticate(token: string): Promise<AuthPrincipal> {
     const principal = this.tokens.get(token);

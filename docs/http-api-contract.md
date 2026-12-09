@@ -178,6 +178,7 @@ advice: { policy, items[] }
 | `POST` | `/api/auth/logout` | 是（Bearer） | 同上 |
 | `GET` | `/api/auth/me` | 是（Bearer） | 同上 |
 | `POST` | `/api/auth/password` | 是（Bearer） | 同上 |
+| `POST` | `/api/auth/password/reset` | 否（需邮箱验证码） | `fitnessAuth` + `fitnessUsers` + `fitnessEmailVerification` |
 | `GET` | `/api/workouts` | 是（Bearer） | `fitnessAuth` + `fitnessWorkoutHistory` |
 | `POST` | `/api/workouts` | 是（Bearer） | 同上 |
 | `GET` | `/api/workouts/statistics` | 是（Bearer） | 同上 |

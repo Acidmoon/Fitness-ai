@@ -344,6 +344,36 @@ export class AuthPlugin extends Service implements FitnessAuth {
     });
   }
 
+  async resetPassword(value: unknown): Promise<void> {
+    const data = object(value);
+    schema(data);
+    exactKeys(data, ['schemaVersion', 'identity', 'newPassword']);
+    const identity = clientInput(() => validateIdentity(data.identity, false));
+    const next = password(data.newPassword, 'newPassword');
+    const user = await this.ctx.fitnessUsers.findByIdentity(this.tenantId, {
+      provider: identity.provider,
+      subject: identity.subject,
+    });
+    if (!user || user.status !== 'active') {
+      throw new FitnessError('AUTH_INVALID_CREDENTIALS', '该邮箱尚未注册或账号不可用');
+    }
+    const credential = await this.credential(user.id);
+    if (!credential) {
+      throw new FitnessError('AUTH_INVALID_CREDENTIALS', '该邮箱尚未注册或账号不可用');
+    }
+    const passwordHash = await hashPassword(next);
+    await this.run(async session => {
+      await session.query(
+        'UPDATE fitness_users.credentials SET password_hash=$3,failed_attempts=0,locked_until=NULL,updated_at=clock_timestamp() WHERE tenant_id=$1 AND user_id=$2',
+        [this.tenantId, user.id, passwordHash],
+      );
+      await session.query(
+        'UPDATE fitness_users.sessions SET revoked_at=clock_timestamp() WHERE tenant_id=$1 AND user_id=$2 AND revoked_at IS NULL',
+        [this.tenantId, user.id],
+      );
+    });
+  }
+
   async revokeAll(tenantId: string, userId: string): Promise<number> {
     const tenant = typeof tenantId === 'string' ? tenantId.toLowerCase() : '';
     if (tenant !== this.tenantId) throw new FitnessError('TENANT_NOT_FOUND', '租户不存在或不可访问');

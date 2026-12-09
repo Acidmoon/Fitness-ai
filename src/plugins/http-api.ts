@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { Service, type Context } from 'cordis';
 import { FitnessError, type FitnessErrorCode } from '../contracts.ts';
-import type { FitnessAuth } from '../auth-contracts.ts';
+import { AUTH_PASSWORD_MAX_CODEPOINTS, AUTH_PASSWORD_MIN_CODEPOINTS, type FitnessAuth } from '../auth-contracts.ts';
 import type { FitnessUsers } from '../user-contracts.ts';
 import type { FitnessWorkoutHistory, WorkoutQuery } from '../history-contracts.ts';
 import type { ExerciseQuery } from '../exercise-contracts.ts';
@@ -758,6 +758,56 @@ export class HttpApiPlugin extends Service implements FitnessHttp {
     return { status: 204, body: '' };
   }
 
+  private async authPasswordReset(auth: FitnessAuth, context: HttpRequest): Promise<HttpResponse> {
+    const raw = this.jsonObject(context);
+    for (const key of Object.keys(raw)) {
+      if (!['schemaVersion', 'identity', 'verificationCode', 'newPassword'].includes(key)) {
+        throw new HttpError(400, 'INVALID_ARGUMENTS', `未知字段：${key}`);
+      }
+    }
+    const rawIdentity = raw['identity'];
+    if (!rawIdentity || typeof rawIdentity !== 'object' || Array.isArray(rawIdentity)) {
+      throw new HttpError(400, 'INVALID_ARGUMENTS', 'identity 必须是对象');
+    }
+    const identityObj = rawIdentity as Record<string, unknown>;
+    if (identityObj['provider'] !== 'email' || typeof identityObj['subject'] !== 'string' || !identityObj['subject'].trim()) {
+      throw new HttpError(400, 'INVALID_ARGUMENTS', '仅支持通过注册邮箱重置密码');
+    }
+    const rawCode = raw['verificationCode'];
+    if (typeof rawCode !== 'string' || !rawCode.trim()) {
+      throw new HttpError(400, 'AUTH_CODE_INVALID', '请输入 6 位邮箱验证码');
+    }
+    const rawPassword = raw['newPassword'];
+    if (typeof rawPassword !== 'string' || !rawPassword.trim()) {
+      throw new HttpError(400, 'INVALID_ARGUMENTS', 'newPassword 不能全为空白');
+    }
+    const passwordLen = [...rawPassword].length;
+    if (passwordLen < AUTH_PASSWORD_MIN_CODEPOINTS || passwordLen > AUTH_PASSWORD_MAX_CODEPOINTS) {
+      throw new HttpError(
+        400,
+        'INVALID_ARGUMENTS',
+        `newPassword 必须是 ${AUTH_PASSWORD_MIN_CODEPOINTS}–${AUTH_PASSWORD_MAX_CODEPOINTS} 个码点`,
+      );
+    }
+
+    const emailVerification = this.ctx.reflect.get('fitnessEmailVerification', true) as FitnessEmailVerification | undefined;
+    if (!emailVerification || !emailVerification.getConfig().emailVerificationEnabled) {
+      throw new HttpError(503, 'AUTH_EMAIL_UNAVAILABLE', '服务端未启用邮箱验证码服务，无法自助重置密码');
+    }
+    emailVerification.verifyAndConsume({
+      email: identityObj['subject'],
+      purpose: 'reset-password',
+      code: rawCode.trim(),
+    });
+
+    await auth.resetPassword({
+      schemaVersion: '1.0',
+      identity: { provider: 'email', subject: identityObj['subject'] },
+      newPassword: rawPassword,
+    });
+    return { status: 204, body: '' };
+  }
+
   /** Identity fields are taken from the session only; refusing them here keeps the boundary explicit. */
   private clientBody(context: HttpRequest): Record<string, unknown> {
     const body = this.jsonObject(context);
@@ -883,6 +933,7 @@ export class HttpApiPlugin extends Service implements FitnessHttp {
       ctx.effect(() => this.register({ method: 'POST', path: '/api/auth/logout', handler: context => this.authLogout(auth, context) }));
       ctx.effect(() => this.register({ method: 'GET', path: '/api/auth/me', handler: context => this.authMe(auth, users, context) }));
       ctx.effect(() => this.register({ method: 'POST', path: '/api/auth/password', handler: context => this.authPassword(auth, context) }));
+      ctx.effect(() => this.register({ method: 'POST', path: '/api/auth/password/reset', handler: context => this.authPasswordReset(auth, context) }));
     });
   }
 

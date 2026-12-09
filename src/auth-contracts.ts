@@ -35,6 +35,12 @@ export interface ChangePasswordRequest {
   readonly newPassword: string;
 }
 
+export interface ResetPasswordRequest {
+  readonly schemaVersion: '1.0';
+  readonly identity: AuthIdentityInput;
+  readonly newPassword: string;
+}
+
 export interface AuthSession {
   readonly schemaVersion: '1.0';
   /**
@@ -86,6 +92,11 @@ export interface FitnessAuth {
    * session described by `principal.sessionId` stays usable.
    */
   changePassword(principal: AuthPrincipal, value: unknown): Promise<void>;
+  /**
+   * Resets the password for an active account after an external verification gate
+   * (such as email verification code), clears any login lock, and revokes all sessions.
+   */
+  resetPassword(value: unknown): Promise<void>;
   /**
    * Revokes every session of one user, e.g. after suspension. Returns the count.
    * Tenant-scoped: a tenant other than the configured one is `TENANT_NOT_FOUND`.

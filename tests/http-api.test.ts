@@ -370,6 +370,10 @@ class FakeAuth extends Service implements FitnessAuth {
     this.rejectTenantFields(value);
     this.state.calls.push('changePassword');
   }
+  async resetPassword(value: unknown): Promise<void> {
+    this.rejectTenantFields(value);
+    this.state.calls.push('resetPassword');
+  }
   async revokeAll(): Promise<number> { return 0; }
 }
 
